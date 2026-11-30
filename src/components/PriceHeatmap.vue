@@ -146,6 +146,7 @@ export default {
   props: {
     // Price points at hourly or 15-min resolution: [{ ts, price }]
     items: { type: Array, default: () => [] },
+    currency: { type: String, default: 'EUR' },
     range: { type: String, default: 'days' },
     start: { type: Number, required: true },
     end: { type: Number, required: true },
@@ -524,7 +525,7 @@ export default {
       const left = event.clientX - plotRect.left
       this.tooltip = {
         title,
-        value: value === null ? 'No data' : `${value.toFixed(1)} €/MWh`,
+        value: value === null ? 'No data' : `${value.toFixed(1)} ${this.currency}/MWh`,
         x: left > plotRect.width - 200 ? left - 190 : left + 12,
         y: event.clientY - plotRect.top + plot.scrollTop + 12
       }

@@ -576,6 +576,7 @@
           <PriceHeatmap
             v-if="modal.type === 'prices' && modal.priceView === 'heatmap' && modal.priceHeatmapWindow"
             :items="modal.priceHeatmapData || []"
+            :currency="getPriceCurrency(getCountryISO2ByName(modal.country))"
             :range="modal.priceHeatmapWindow.range"
             :start="modal.priceHeatmapWindow.start"
             :end="modal.priceHeatmapWindow.end"
@@ -637,6 +638,13 @@
               <div class="chart-container generation-chart">
                 <canvas :id="'separate-chart-' + modal.id"></canvas>
               </div>
+              <GenerationWeather
+                v-if="getCountryISO2ByName(modal.country) === 'GB' && selectedTimeRange === 'hours'"
+                country="GB"
+                :timestamp="Number(currentTimestamp)"
+                :range-start="flowRange.start"
+                :range-end="flowRange.end"
+              />
               <!-- Live readout: follows the chart hover, falls back to the latest reading -->
               <div v-if="modal.readout" class="generation-readout">
                 <div class="generation-readout-header">
@@ -820,6 +828,7 @@ const WIND_REFRESH_MS = 15 * 60 * 1000
 
 import { defineAsyncComponent } from 'vue'
 const PowerFlow = defineAsyncComponent(() => import("@/components/PowerFlow.vue"));
+const GenerationWeather = defineAsyncComponent(() => import('@/components/GenerationWeather.vue'));
 const PriceHeatmap = defineAsyncComponent(() => import("@/components/PriceHeatmap.vue"));
 import AppHeader from "@/components/AppHeader.vue"
 import { markRaw, toRaw, nextTick } from 'vue'
@@ -855,6 +864,9 @@ import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC } from '@/utils/flowDomains'
 import { flowBucket, averageFlowSeries } from '@/utils/flowTimeline'
+import { aggregateGenerationPower } from '@/utils/generationTimeline'
+import { getTechnologyPalette } from '@/utils/technologyColors'
+import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData } from '@/utils/capacityData'
 import { bindMapTouchGestures } from '@/utils/mapTouchGestures'
 import { scaleSequential } from 'd3-scale'
 import {
@@ -890,8 +902,8 @@ const AGENT_CHART_PALETTE = [
 ]
 
 const AGENT_SERIES_COLOR_HINTS = {
-  wind: { border: '#22c55e', fill: 'rgba(34, 197, 94, 0.22)' },
-  solar: { border: '#f5b000', fill: 'rgba(245, 176, 0, 0.24)' },
+  wind: getTechnologyPalette({ psr_type: 'WIND' }),
+  solar: getTechnologyPalette({ psr_type: 'B16' }),
   price: { border: '#60a5fa', fill: 'rgba(96, 165, 250, 0.24)' },
   prices: { border: '#60a5fa', fill: 'rgba(96, 165, 250, 0.24)' }
 }
@@ -1005,7 +1017,7 @@ function createInitialAgentChatMessages() {
 
 export default {
   name: 'EnergyMap',
-  components: { AppHeader, LMap, LTileLayer, LGeoJson, PowerFlow, PriceHeatmap },
+  components: { AppHeader, LMap, LTileLayer, LGeoJson, PowerFlow, PriceHeatmap, GenerationWeather },
 
   data() {
     return {
@@ -1025,6 +1037,7 @@ export default {
         ['RO','UA'], ['RO','MD'], ['GR','AL'], ['GR','MK'], ['HU','AT'],
         ['HU','SK'], ['AT','DE'], ['DE','PL'], ['DE','CZ'], ['IT','AT'],
         ['IT','SI'], ['FR','ES'], ['FR','DE'], ['FR','IT'], ['ES','PT'],
+        ['GB','FR'], ['GB','NL'], ['GB','BE'], ['GB','NO'], ['GB','DK'], ['GB','IE'],
       ],
       maxFlowAbsMW: 4000, // used to scale line width; adjust after first fetch
       // Modal drag and resize state
@@ -1141,19 +1154,6 @@ export default {
       generationByTechPending: new Map(),
       cacheTimestamp: null,
       cacheValidityMs: 5 * 60 * 1000,
-      psrColors: {
-        'Solar':        { border: '#f5b000', fill: 'rgba(245,176,0,0.45)' },
-        'Wind Onshore': { border: '#2ca02c', fill: 'rgba(44,160,44,0.45)' },
-        'Nuclear':      { border: '#8e44ad', fill: 'rgba(142,68,173,0.45)' },
-        'Fossil Gas':   { border: '#ff7f0e', fill: 'rgba(255,127,14,0.45)' },
-        'Fossil Hard coal': { border: '#4d4d4d', fill: 'rgba(77,77,77,0.45)' },
-        'Fossil Brown coal/Lignite': { border: '#7f6a4d', fill: 'rgba(127,106,77,0.45)' },
-        'Hydro Run-of-river and pondage': { border: '#1f77b4', fill: 'rgba(31,119,180,0.45)' },
-        'Hydro Water Reservoir':          { border: '#4aa3d2', fill: 'rgba(74,163,210,0.45)' },
-        'Hydro Pumped Storage':           { border: '#7fb3d5', fill: 'rgba(127,179,213,0.45)' },
-        'Biomass':     { border: '#6ba292', fill: 'rgba(107,162,146,0.45)' },
-        'Waste':       { border: '#b56576', fill: 'rgba(181,101,118,0.45)' }
-      },
       mwFormatter: new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }),
       percentFormatter: new Intl.NumberFormat('en-US', {
         minimumFractionDigits: 0,
@@ -1996,11 +1996,17 @@ export default {
     },
 
     getAgentChartUnit(chartSpec) {
-      const primaryUnit = AGENT_CHART_DATA_UNITS[chartSpec.data_type] || 'Value'
+      const priceUnit = this.getAgentPriceUnit(chartSpec)
+      const primaryUnit = chartSpec.data_type === 'prices' ? priceUnit : AGENT_CHART_DATA_UNITS[chartSpec.data_type] || 'Value'
       if (chartSpec.include_prices && chartSpec.data_type !== 'prices') {
-        return `${primaryUnit} + EUR/MWh`
+        return `${primaryUnit} + ${priceUnit}`
       }
       return primaryUnit
+    },
+
+    getAgentPriceUnit(chartSpec) {
+      const currencies = [...new Set(chartSpec.countries.map(country => this.getPriceCurrency(country)))]
+      return `${currencies.length === 1 ? currencies[0] : 'Local currency'}/MWh`
     },
 
     formatAgentResolutionLabel(resolution) {
@@ -2228,7 +2234,7 @@ export default {
               'average'
             ).map(point => ({ x: point.timestamp, y: point.value }))
             const color = this.getAgentChartSeriesColor({ id: country, name: country }, panelIndex, seriesIndex)
-            return this.createAgentTimeSeriesDataset(country, points, color)
+            return this.createAgentTimeSeriesDataset(`${country} (${this.getPriceCurrency(country)}/MWh)`, points, color)
           })
         )
       ).filter(dataset => dataset.data.length)
@@ -2242,7 +2248,7 @@ export default {
         beginAtZero: true,
         chartType: chartSpec.chart_type,
         datasets,
-        primaryUnit: AGENT_CHART_DATA_UNITS.prices
+        primaryUnit: this.getAgentPriceUnit(chartSpec)
       }
     },
 
@@ -2315,7 +2321,7 @@ export default {
         chartType: chartSpec.chart_type,
         datasets,
         primaryUnit: AGENT_CHART_DATA_UNITS[chartSpec.data_type] || AGENT_CHART_DATA_UNITS.generation,
-        secondaryUnit: priceDatasets.length ? AGENT_CHART_DATA_UNITS.prices : null
+        secondaryUnit: priceDatasets.length ? this.getAgentPriceUnit(chartSpec) : null
       }
     },
 
@@ -2425,7 +2431,7 @@ export default {
               chartSpec.resolution,
               'average'
             ).map(point => ({ x: point.timestamp, y: point.value }))
-            const label = `${country} price`
+            const label = `${country} price (${this.getPriceCurrency(country)}/MWh)`
             const color = this.getAgentChartSeriesColor({ id: label, name: label }, panelIndex, offset + seriesIndex)
 
             return this.createAgentTimeSeriesDataset(label, points, color, {
@@ -2479,9 +2485,7 @@ export default {
     },
 
     async fetchAgentCapacityItems(country) {
-      const url = buildApiUrl(`capacity/latest/?country=${encodeURIComponent(country)}`)
-      const { data } = await axios.get(url)
-      return data
+      return this.fetchLatestCapacity(country)
     },
 
     async fetchAgentFlowItems(chartSpec, source, target) {
@@ -2903,17 +2907,7 @@ export default {
       const capacityValues = items.map(i => Number(i.installed_capacity_mw) || 0)
       const iso2 = this.getCountryISO2ByName(modal.country)
       const generationByTech = await this.getGenerationByTechnologyAt(iso2, timestamp)
-
-      const generationMapped = items.map(item => {
-        const name = item.psr_name || item.psr_type || 'Unknown'
-        const normalized = this.normalizeTechnologyKey(name)
-        const value = generationByTech[name]
-        if (typeof value === 'number') return value
-        if (normalized && typeof generationByTech[normalized] === 'number') {
-          return generationByTech[normalized]
-        }
-        return 0
-      })
+      const generationMapped = items.map(item => capacityGenerationValue(item, generationByTech, iso2))
 
       const remainingCapacity = capacityValues.map((cap, i) => {
         const installed = cap || 0
@@ -2929,7 +2923,7 @@ export default {
       const utilizationRates = capacityValues.map((cap, index) => cap > 0 ? (generationMapped[index] / cap) * 100 : 0)
 
       const defaultPalette = { border: '#64748b', fill: 'rgba(100,116,139,0.25)' }
-      const palettes = items.map(item => this.psrColors[item.psr_name] || defaultPalette)
+      const palettes = items.map(getTechnologyPalette)
 
       const legendItems = items.map((item, index) => ({
         name: item.psr_name,
@@ -3042,6 +3036,8 @@ export default {
               }
             })
         : []
+
+      if (!normalizedItems.some(item => item.installed_capacity_mw > 0)) return normalizedItems
 
       const normalizedBessName = this.normalizeTechnologyKey(PSR_TYPE_NAME_OVERRIDES[BESS_CHARGING_PSR_TYPE])
       const bessIndex = normalizedItems.findIndex(item => (
@@ -3387,7 +3383,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       const latestByEdge = {}
       const responses = await Promise.allSettled(
         countries.map(async (iso2) => {
-          const url = buildApiUrl(`flows/latest/?country=${encodeURIComponent(iso2)}`)
+          const url = buildApiUrl(`flows/latest/?country=${encodeURIComponent(iso2)}&neighbors=1`)
           const { data } = await axios.get(url, { timeout: 20000 })
           const items = Array.isArray(data?.items)
             ? data.items
@@ -4570,9 +4566,8 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
           const iso2 = this.getCountryISO2ByName(country)
           if (!iso2) throw new Error('Country not found')
           
-          const url = buildApiUrl(`capacity/latest/?country=${encodeURIComponent(iso2)}`)
-          const { data: response } = await axios.get(url)
-          data = this.applyCapacityModalOverrides(response.items)
+          const response = await this.fetchLatestCapacity(iso2)
+          data = this.applyCapacityModalOverrides(normalizeCountryCapacity(response.items, iso2))
         } else if (type === 'generation') {
           // Use existing generation method
           const iso2 = this.getCountryISO2ByName(country)
@@ -4585,6 +4580,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
           const url = buildApiUrl(`generation/range?country=${encodeURIComponent(iso2)}&start=${startDate}&end=${endDate}${resolutionParam}`)
           const todayForecastRange = this.getTodayRangeDates()
+          if (iso2 === 'GB') todayForecastRange.end.setDate(todayForecastRange.end.getDate() + 1)
           const modalForecastRange = this.selectedTimeRange === 'hours'
             ? { ...todayForecastRange, resolutionParam: '' }
             : this.selectedTimeRange === 'days'
@@ -4765,6 +4761,11 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
     async loadPriceHeatmapData(modal) {
       const heatmapWindow = this.getPriceHeatmapWindow()
+      if (this.getCountryISO2ByName(modal.country) === 'GB' && heatmapWindow.range === 'hours') {
+        const end = new Date(heatmapWindow.end)
+        end.setDate(end.getDate() + 1)
+        heatmapWindow.end = end.getTime()
+      }
       const windowKey = `${heatmapWindow.range}_${heatmapWindow.start}_${heatmapWindow.end}`
       modal.priceHeatmapWindowKey = windowKey
       modal.priceHeatmapWindow = heatmapWindow
@@ -4851,16 +4852,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         const iso2 = this.getCountryISO2ByName(modal.country)
 
         const generationByTech = await this.getGenerationByTechnologyAt(iso2, Number(this.currentTimestamp))
-        const generationMapped = items.map(item => {
-          const name = item.psr_name || item.psr_type || 'Unknown'
-          const normalized = this.normalizeTechnologyKey(name)
-          const value = generationByTech[name]
-          if (typeof value === 'number') return value
-          if (normalized && typeof generationByTech[normalized] === 'number') {
-            return generationByTech[normalized]
-          }
-          return 0
-        })
+        const generationMapped = items.map(item => capacityGenerationValue(item, generationByTech, iso2))
 
         const remainingCapacity = capacityValues.map((cap, i) => {
           const installed = cap || 0
@@ -4876,7 +4868,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         const utilizationRates = capacityValues.map((cap, index) => cap > 0 ? (generationMapped[index] / cap) * 100 : 0)
 
         const defaultPalette = { border: '#64748b', fill: 'rgba(100,116,139,0.25)' }
-        const palettes = items.map(item => this.psrColors[item.psr_name] || defaultPalette)
+        const palettes = items.map(getTechnologyPalette)
         const generationBackgroundColors = palettes.map(p => this.applyAlpha(p.border || defaultPalette.border, 0.85))
         const generationBorderColors = palettes.map(p => p.border || defaultPalette.border)
         const capacityBackgroundColors = palettes.map(p => this.applyAlpha(p.border || defaultPalette.border, 0.18))
@@ -5160,6 +5152,8 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
           const latestTimestamp = timestamps[timestamps.length - 1] || null;
           const todayForecastRange = this.getTodayRangeDates();
+          const isGb = this.getCountryISO2ByName(modal.country) === 'GB';
+          if (isGb) todayForecastRange.end.setDate(todayForecastRange.end.getDate() + 1);
           const forecastSeriesOptions = this.selectedTimeRange === 'days'
             ? { bucket: 'day', aggregation: 'average' }
             : this.selectedTimeRange === 'months'
@@ -5199,8 +5193,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
           // Assemble datasets with proper x,y format for time series
           const datasets = [];
+          const technologyPalettes = new Map(items.map(item => [item.psr_name || item.psr_type || 'Unknown', getTechnologyPalette(item)]));
           byTech.forEach((series, tech) => {
-            const color = this.psrColors[tech] || { border: 'rgba(0,0,0,0.8)', fill: 'rgba(0,0,0,0.4)' };
+            const color = technologyPalettes.get(tech);
             const data = timestamps.map(ts => ({
               x: ts,
               y: series.get(ts) || 0
@@ -5228,7 +5223,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
           if (forecastSeries.length) {
             datasets.push({
-              label: 'Forecast',
+              label: isGb ? 'Wind + solar forecast' : 'Forecast',
               data: forecastSeries,
               type: 'line',
               borderColor: '#facc15',
@@ -5364,12 +5359,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
           }
         }
         const nowTs = Date.now()
-        const endOfDay = new Date()
-        endOfDay.setHours(23, 59, 59, 999)
-        const endOfDayTs = endOfDay.getTime()
 
-        const pastData = data.filter(point => point.x < nowTs || point.x > endOfDayTs)
-        const futureData = data.filter(point => point.x >= nowTs && point.x <= endOfDayTs)
+        const pastData = data.filter(point => point.x < nowTs)
+        const futureData = data.filter(point => point.x >= nowTs)
 
         if (futureData.length && pastData.length) {
           const lastPastPoint = pastData[pastData.length - 1]
@@ -5379,7 +5371,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         }
 
         const datasets = [{
-          label: 'Price (EUR/MWh)',
+          label: `Price (${this.getPriceCurrency(this.getCountryISO2ByName(modal.country))}/MWh)`,
           data: pastData,
           borderColor: 'rgba(102,126,234,1)',
           backgroundColor: 'rgba(102,126,234,0.25)',
@@ -5433,7 +5425,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
                 beginAtZero: true,
                 title: {
                   display: true,
-                  text: 'EUR/MWh',
+                  text: `${this.getPriceCurrency(this.getCountryISO2ByName(modal.country))}/MWh`,
                   color: '#f8fafc',
                   font: { size: 12, weight: 600 }
                 },
@@ -5464,7 +5456,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
                 borderColor: 'rgba(148, 163, 184, 0.35)',
                 borderWidth: 1,
                 callbacks: {
-                  label: context => `${Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(context.parsed.y)} EUR/MWh`
+                  label: context => `${Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(context.parsed.y)} ${this.getPriceCurrency(this.getCountryISO2ByName(modal.country))}/MWh`
                 }
               },
               generationCursor: {
@@ -6020,6 +6012,10 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
     
 
 
+    getPriceCurrency(iso2) {
+      return iso2 === 'GB' || iso2 === 'UK' ? 'GBP' : 'EUR'
+    },
+
     async fetchHistoricalPricesForCountry(iso2) {
       if (!this.priceSupported(iso2)) return null
 
@@ -6034,6 +6030,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
       try {
         const { start, end } = this.getPriceRangeDates()
+        if (iso2 === 'GB' && this.selectedTimeRange === 'hours') end.setDate(end.getDate() + 1)
 
         const resolutionParam = this.getPriceResolutionParam()
         const url = buildApiUrl(`prices/range/?country=${encodeURIComponent(iso2)}&contract=A01&start=${start.toISOString().split('T')[0]}&end=${end.toISOString()}${resolutionParam}`)
@@ -6234,19 +6231,10 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
         if (data?.data && typeof data.data === 'object') {
           for (const [iso2, countryData] of Object.entries(data.data)) {
-            const byTs = Object.create(null)
-
-            if (Array.isArray(countryData.items)) {
-              for (const item of countryData.items) {
-                const t = new Date(item.datetime_utc).getTime()
-                if (!Number.isFinite(t)) continue
-                const v = Number(item.generation_mw)
-                if (!Number.isFinite(v)) continue
-
-                const normalizedTs = this.normalizeGenerationTimestamp(t)
-                byTs[normalizedTs] = (byTs[normalizedTs] || 0) + v
-              }
-            }
+            const byTs = aggregateGenerationPower(
+              countryData.items,
+              timestamp => this.normalizeGenerationTimestamp(timestamp)
+            )
 
             if (Object.keys(byTs).length > 0) {
               aggregatedByCountry[iso2] = byTs
@@ -6262,6 +6250,11 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
     },
 
     async fetchBulkGenerationForecast(countries) {
+      if (countries.length === 0) return {}
+
+      // GB provides wind and solar forecasts, not a total-generation forecast.
+      // Keep the generation map on its actual total; show these in the country chart.
+      countries = countries.filter(country => country !== 'GB')
       if (countries.length === 0) return {}
 
       try {
@@ -6501,19 +6494,25 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       return feature.properties.name || feature.properties.NAME || feature.properties.ADMIN || 'Unknown'
     },
 
+    async fetchLatestCapacity(iso2) {
+      return fetchCapacityData(iso2, async path => {
+        const { data } = await axios.get(buildApiUrl(path), { timeout: 20000 })
+        return data
+      })
+    },
+
     async fetchCapacityForHeatmap(iso2) {
       if (!this.capacitySupported(iso2)) return null
 
       try {
-        const url = buildApiUrl(`capacity/latest/?country=${encodeURIComponent(iso2)}`)
-        const { data } = await axios.get(url)
+        const data = await this.fetchLatestCapacity(iso2)
         
-        const totalMW = Array.isArray(data.items) 
-          ? data.items.reduce((sum, item) => sum + (item.installed_capacity_mw || 0), 0)
-          : 0
+        const totalMW = totalInstalledCapacity(data.items)
 
         if (Number.isFinite(totalMW) && totalMW > 0) {
           this.countryCapacityByISO2 = { ...this.countryCapacityByISO2, [iso2]: totalMW }
+          this.updateColorScheme()
+          this.updateMapBadges()
         }
         
         return totalMW
@@ -6541,9 +6540,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         const { data } = await axios.get(url, { timeout: 30000 })
 
         for (const [iso2, countryData] of Object.entries(data.data || {})) {
-          const totalMW = Array.isArray(countryData.items)
-            ? countryData.items.reduce((sum, item) => sum + (item.installed_capacity_mw || 0), 0)
-            : 0
+          const totalMW = totalInstalledCapacity(countryData.items)
           if (Number.isFinite(totalMW) && totalMW > 0) {
             updates[iso2] = totalMW
           }
@@ -6551,6 +6548,13 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       } catch (e) {
         console.error('Bulk capacity fetch failed:', e)
       }
+
+      // A partial bulk response should not leave an available country blank.
+      const missingCountries = supportedCountries.filter(iso2 => updates[iso2] == null)
+      await Promise.allSettled(missingCountries.map(async iso2 => {
+        const totalMW = await this.fetchCapacityForHeatmap(iso2)
+        if (totalMW > 0) updates[iso2] = totalMW
+      }))
 
       this.countryCapacityByISO2 = { ...this.countryCapacityByISO2, ...updates }
       this.updateColorScheme()
@@ -6606,14 +6610,15 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       this.destroyCapacityChart()
 
       try {
-        const url = buildApiUrl(`capacity/latest/?country=${encodeURIComponent(iso2)}`)
-        const { data } = await axios.get(url)
+        const data = await this.fetchLatestCapacity(iso2)
         this.capacityYear = data.year
-        this.capacityItems = Array.isArray(data.items) ? data.items : []
+        this.capacityItems = normalizeCountryCapacity(Array.isArray(data.items) ? data.items : [], iso2)
         
-        const totalMW = this.capacityItems.reduce((sum, item) => sum + (item.installed_capacity_mw || 0), 0)
+        const totalMW = totalInstalledCapacity(this.capacityItems)
         if (Number.isFinite(totalMW) && totalMW > 0) {
           this.countryCapacityByISO2 = { ...this.countryCapacityByISO2, [iso2]: totalMW }
+          this.updateColorScheme()
+          this.updateMapBadges()
         }
         
       } catch (e) {
@@ -7122,7 +7127,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         // The box is centred on its anchor so the number sits right on the country's centre.
         const badgeHtml = `
           <div class="price-badge price-badge--${this.heatmapType}" style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; text-align:center; white-space:nowrap; line-height:1;">
-            <div class="price-badge__value" style="font-weight:bold; color: white;">${formatValue(value)}</div>
+            <div class="price-badge__value" style="font-weight:bold; color: white;">${this.heatmapType === 'prices' && iso2 === 'GB' ? '£' : ''}${formatValue(value)}</div>
           </div>
         `
 
@@ -7154,21 +7159,13 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       
       const labels = items.map(i => i.psr_name)
       const capacityValues = items.map(i => i.installed_capacity_mw)
+      const palettes = items.map(getTechnologyPalette)
 
       const iso2 = this.getCountryISO2(this.selectedFeature)
       
       const generationByTech = await this.getGenerationByTechnology(iso2)
 
-      const generationMapped = items.map(item => {
-        const name = item.psr_name || item.psr_type || 'Unknown'
-        const normalized = this.normalizeTechnologyKey(name)
-        const direct = generationByTech[name]
-        if (typeof direct === 'number') return direct
-        if (normalized && typeof generationByTech[normalized] === 'number') {
-          return generationByTech[normalized]
-        }
-        return 0
-      })
+      const generationMapped = items.map(item => capacityGenerationValue(item, generationByTech, iso2))
 
       const remainingCapacity = capacityValues.map((cap, i) => {
         const installed = Number(cap) || 0
@@ -7186,16 +7183,16 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
             {
               label: 'Current Generation (MW)',
               data: generationMapped,
-              backgroundColor: 'rgba(54, 162, 235, 0.85)',
-              borderColor: 'rgb(54, 162, 235)',
+              backgroundColor: palettes.map(palette => this.applyAlpha(palette.border, 0.85)),
+              borderColor: palettes.map(palette => palette.border),
               borderWidth: 2,
               stack: 'capacity'
             },
             {
               label: 'Available Capacity (MW)',
               data: remainingCapacity,
-              backgroundColor: 'rgba(200, 200, 200, 0.4)',
-              borderColor: 'rgb(150, 150, 150)',
+              backgroundColor: palettes.map(palette => this.applyAlpha(palette.border, 0.18)),
+              borderColor: palettes.map(palette => this.applyAlpha(palette.border, 0.35)),
               borderWidth: 1,
               stack: 'capacity'
             }
@@ -7367,6 +7364,8 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
             const value = Number(item.generation_mw) || 0
 
             getEntry(tech).series.set(timestamp, value)
+            const psrType = this.getPsrTypeKey(item.psr_type)
+            if (psrType) getEntry(`psr:${psrType}`).series.set(timestamp, value)
 
             const normalized = this.normalizeTechnologyKey(tech)
             if (normalized && normalized !== tech) {
@@ -7427,12 +7426,14 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       const aggregation = options.aggregation || 'sum'
       const hourlyStats = new Map()
 
-      for (const item of forecastItems) {
-        const timestamp = Date.parse(item.datetime_utc)
-        if (!Number.isFinite(timestamp)) continue
+      const totals = aggregateGenerationPower(
+        forecastItems.map(item => ({ ...item, forecast_mw: item.forecast_mw ?? item.generation_mw ?? item.total_generation_mw ?? item.value })),
+        timestamp => timestamp,
+        'forecast_mw'
+      )
+      for (const [timestampKey, value] of Object.entries(totals)) {
+        const timestamp = Number(timestampKey)
         if (hasBounds && (timestamp < startMs || timestamp >= endMs)) continue
-        const value = Number(item.forecast_mw ?? item.generation_mw ?? item.total_generation_mw ?? item.value)
-        if (!Number.isFinite(value)) continue
 
         const hourTs = Math.floor(timestamp / HOUR_MS) * HOUR_MS
         const stats = hourlyStats.get(hourTs) || { sum: 0, count: 0 }
@@ -7571,8 +7572,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       }
 
       const datasets = []
+      const technologyPalettes = new Map(items.map(item => [item.psr_name || item.psr_type || 'Unknown', getTechnologyPalette(item)]))
       for (const [tech, series] of byTech.entries()) {
-        const color = this.psrColors[tech] || { border: '#999', fill: 'rgba(153,153,153,0.35)' }
+        const color = technologyPalettes.get(tech)
         const data = timestamps.map(ts => ({ x: ts, y: series.get(ts) ?? 0 }))
         datasets.push({
           label: tech,
@@ -7713,7 +7715,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         type: 'line',
         data: {
           datasets: [{
-            label: 'Price (EUR/MWh)',
+            label: `Price (${this.getPriceCurrency(this.mobilePanelISO2)}/MWh)`,
             data,
             borderColor: 'rgba(102,126,234,1)',
             backgroundColor: 'rgba(102,126,234,0.25)',
@@ -7743,7 +7745,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
               beginAtZero: true,
               title: {
                 display: true,
-                text: 'EUR/MWh',
+                text: `${this.getPriceCurrency(this.mobilePanelISO2)}/MWh`,
                 color: '#f8fafc',
                 font: { size: 12, weight: 600 }
               },
@@ -7770,7 +7772,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
               borderColor: 'rgba(148, 163, 184, 0.35)',
               borderWidth: 1,
               callbacks: {
-                label: context => `${Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(context.parsed.y)} EUR/MWh`
+                label: context => `${Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(context.parsed.y)} ${this.getPriceCurrency(this.mobilePanelISO2)}/MWh`
               }
             }
           },

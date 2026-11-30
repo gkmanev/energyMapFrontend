@@ -109,23 +109,24 @@ const COUNTRY_NEIGHBOURS = {
   AT: ['DE', 'CZ', 'SK', 'HU', 'SI', 'IT', 'CH', 'LI'],
   AZ: ['RU', 'GE', 'AM', 'IR', 'TR'],
   BA: ['HR', 'RS', 'ME'],
-  BE: ['FR', 'DE', 'NL', 'LU', 'UK'],
+  BE: ['FR', 'DE', 'NL', 'LU', 'GB'],
   BG: ['RO', 'GR', 'TR', 'RS', 'MK'],
   BY: ['PL', 'LT', 'LV', 'RU', 'UA'],
   CH: ['FR', 'DE', 'AT', 'IT', 'LI'],
   CY: [],
   CZ: ['DE', 'PL', 'SK', 'AT'],
   DE: ['DK', 'PL', 'CZ', 'AT', 'CH', 'FR', 'LU', 'BE', 'NL'],
-  DK: ['DE', 'SE', 'NO'],
+  DK: ['DE', 'SE', 'NO', 'GB'],
   EE: ['LV', 'RU', 'FI'],
   ES: ['PT', 'FR', 'AD'],
   FI: ['SE', 'NO', 'RU', 'EE'],
-  FR: ['BE', 'LU', 'DE', 'CH', 'IT', 'ES', 'AD', 'UK'],
+  FR: ['BE', 'LU', 'DE', 'CH', 'IT', 'ES', 'AD', 'GB'],
+  GB: ['IE', 'FR', 'NL', 'BE', 'NO', 'DK'],
   GE: ['RU', 'AM', 'AZ', 'TR'],
   GR: ['AL', 'MK', 'BG', 'TR'],
   HR: ['SI', 'HU', 'RS', 'BA', 'ME'],
   HU: ['AT', 'SK', 'UA', 'RO', 'RS', 'HR', 'SI'],
-  IE: ['UK'],
+  IE: ['GB'],
   IS: [],
   IT: ['FR', 'CH', 'AT', 'SI'],
   LI: ['AT', 'CH'],
@@ -137,8 +138,8 @@ const COUNTRY_NEIGHBOURS = {
   ME: ['HR', 'BA', 'RS', 'XK', 'AL'],
   MK: ['AL', 'GR', 'RS', 'BG', 'XK'],
   MT: ['IT'],
-  NL: ['BE', 'DE', 'UK'],
-  NO: ['SE', 'FI', 'RU', 'DK', 'UK'],
+  NL: ['BE', 'DE', 'GB'],
+  NO: ['SE', 'FI', 'RU', 'DK', 'GB'],
   PL: ['DE', 'CZ', 'SK', 'UA', 'BY', 'LT', 'SE'],
   PT: ['ES'],
   RO: ['UA', 'MD', 'BG', 'RS', 'HU'],
@@ -148,7 +149,7 @@ const COUNTRY_NEIGHBOURS = {
   SK: ['CZ', 'PL', 'UA', 'HU', 'AT'],
   TR: ['BG', 'GR', 'GE', 'AM'],
   UA: ['PL', 'SK', 'HU', 'RO', 'MD', 'BY', 'RU'],
-  UK: ['IE', 'FR', 'NL', 'BE', 'NO'],
+  UK: ['IE', 'FR', 'NL', 'BE', 'NO', 'DK'],
   XK: ['AL', 'ME', 'MK', 'RS'],
 }
 
@@ -372,7 +373,7 @@ export default {
           if (requestId === this.requestId) this.items = responses.flat()
           return
         }
-        const params = new URLSearchParams({ country: this.countryIso, neighbors: '1' })
+        const params = new URLSearchParams({ country: this.countryIso === 'UK' ? 'GB' : this.countryIso, neighbors: '1' })
         const url = `${this.apiBaseUrl}/api/flows/latest/?${params.toString()}`
         const res = await fetch(url)
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
