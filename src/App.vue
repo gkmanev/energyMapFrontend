@@ -1,6 +1,9 @@
 <template>
   <div id="app" class="app-shell">
     <header class="topbar">
+      <RouterLink class="topbar__brand" to="/" aria-label="visualize.energy home">
+        visualize<span>.energy</span>
+      </RouterLink>
       <nav class="topbar__nav" aria-label="Account">
         <RouterLink
           v-if="auth.isAuthenticated"
@@ -90,12 +93,11 @@ a {
 }
 
 .topbar {
-  position: sticky;
-  top: 0;
-  z-index: 1400;
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 12px;
   padding: 4px 20px;
   font-family: Arial, sans-serif;
   font-size: 14px;
@@ -103,6 +105,18 @@ a {
   backdrop-filter: blur(18px);
   background: rgba(10, 12, 24, 0.68);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.topbar__brand {
+  flex-shrink: 0;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.topbar__brand span {
+  color: #8f80f4;
 }
 
 .topbar__nav {
@@ -200,6 +214,10 @@ a {
 /* On small screens the account links live in the map header's menu. */
 @media (max-width: 768px) {
   .topbar {
+    min-height: 44px;
+  }
+
+  .topbar__nav {
     display: none;
   }
 }

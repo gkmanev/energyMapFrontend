@@ -6,13 +6,17 @@
       </span>
       <span class="pf-unit">MW</span>
     </div>
+    <div v-if="!loading && !error && selectedItems.length" class="pf-data-time">
+      {{ dataTimeLabel }}
+    </div>
 
     <div v-if="error" class="pf-status pf-error">
       {{ error }}
     </div>
     <div v-else-if="loading" class="pf-status pf-loading">
-      Loading latest flows…
+      Loading flows…
     </div>
+    <div v-else-if="!selectedItems.length" class="pf-status">No flow data for the selected time.</div>
 
     <!-- responsive square wrapper -->
     <div v-else class="pf-svg-wrapper">
@@ -96,6 +100,7 @@
 <script>
 import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC } from '@/utils/flowDomains'
 import { API_ROOT_URL } from '@/config/api'
+import { flowBucket } from '@/utils/flowTimeline'
 
 const COUNTRY_NEIGHBOURS = {
   AD: ['FR', 'ES'],
@@ -203,6 +208,11 @@ export default {
   props: {
     countryIso: { type: String, default: 'BG' },
     apiBaseUrl: { type: String, default: API_ROOT_URL },
+    timestamp: { type: Number, default: null },
+    latest: { type: Boolean, default: false },
+    timeRange: { type: String, default: 'hours' },
+    rangeStart: { type: String, default: '' },
+    rangeEnd: { type: String, default: '' },
   },
 
   data() {
@@ -210,6 +220,7 @@ export default {
       loading: false,
       error: null,
       items: [],
+      requestId: 0,
       // square viewBox -> easier responsive layout
       W: 350,
       H: 350,
@@ -221,8 +232,11 @@ export default {
   },
 
   computed: {
+    requestKey() {
+      return JSON.stringify([this.countryIso, this.apiBaseUrl, this.rangeStart, this.rangeEnd, this.timeRange, this.latest])
+    },
     centerEic() {
-      return FLOW_EIC_BY_ISO[this.countryIso]
+      return FLOW_EIC_BY_ISO[this.countryIso === 'UK' ? 'GB' : this.countryIso]
     },
     centerEicCodes() {
       const value = this.centerEic
@@ -250,11 +264,41 @@ export default {
         return !Number.isNaN(rowTs) && rowTs === ts
       })
     },
+    selectedItems() {
+      if (this.latest || this.timestamp == null) return this.latestItems
+      const bucket = flowBucket(this.timestamp, this.timeRange, true)
+      const groups = new Map()
+      for (const row of this.items) {
+        if (flowBucket(Date.parse(row.datetime_utc), this.timeRange) !== bucket) continue
+        const key = `${row.out_domain_eic}:${row.in_domain_eic}`
+        const group = groups.get(key) || { ...row, total: 0, count: 0 }
+        group.total += Number(row.quantity_mw) || 0
+        group.count++
+        groups.set(key, group)
+      }
+      return [...groups.values()].map(group => ({ ...group, quantity_mw: group.total / group.count }))
+    },
+    dataTimeLabel() {
+      const isLatest = this.latest || this.timestamp == null
+      const timestamp = isLatest ? this.latestTimestamp : flowBucket(this.timestamp, this.timeRange, true)
+      if (!Number.isFinite(timestamp)) return ''
+      const showTime = isLatest || this.timeRange === 'hours'
+      const options = { year: 'numeric', month: 'short', timeZone: showTime ? 'Europe/Berlin' : 'UTC' }
+      if (showTime || this.timeRange === 'days') options.day = '2-digit'
+      if (this.timeRange === 'years' && !isLatest) delete options.month
+      if (showTime) {
+        options.hour = '2-digit'
+        options.minute = '2-digit'
+        options.timeZoneName = 'short'
+      }
+      const label = isLatest ? 'Latest data' : `${({ hours: 'Hourly', days: 'Daily', months: 'Monthly', years: 'Yearly' })[this.timeRange] || 'Hourly'} average`
+      return `${label}: ${new Date(timestamp).toLocaleString('en-GB', options)}`
+    },
     aggregated() {
       const res = {}
       if (!this.centerEicCodes.length) return res
       const centerCodeSet = new Set(this.centerEicCodes)
-      for (const row of this.latestItems) {
+      for (const row of this.selectedItems) {
         const { out_domain_eic, in_domain_eic, quantity_mw } = row
         if (!quantity_mw) continue
         if (centerCodeSet.has(out_domain_eic)) {
@@ -293,21 +337,41 @@ export default {
     },
   },
 
-  mounted() {
-    this.fetchFlows()
-  },
-
   watch: {
-    countryIso() {
-      this.fetchFlows()
+    requestKey: {
+      immediate: true,
+      handler() {
+        this.fetchFlows()
+      },
     },
   },
 
   methods: {
     async fetchFlows() {
+      const requestId = ++this.requestId
       this.loading = true
       this.error = null
+      this.items = []
       try {
+        if (!this.latest && this.rangeStart && this.rangeEnd) {
+          const neighbours = (COUNTRY_NEIGHBOURS[this.countryIso] || []).filter(iso => FLOW_EIC_BY_ISO[iso === 'UK' ? 'GB' : iso])
+          const directions = neighbours.flatMap(iso => [[this.countryIso, iso], [iso, this.countryIso]])
+          const responses = await Promise.all(directions.map(async ([from, to]) => {
+            const params = new URLSearchParams({
+              from: from === 'UK' ? 'GB' : from,
+              to: to === 'UK' ? 'GB' : to,
+              start: this.rangeStart,
+              end: this.rangeEnd,
+              resolution: this.timeRange === 'hours' ? 'h' : 'd',
+            })
+            const response = await fetch(`${this.apiBaseUrl}/api/flows/range/?${params}`)
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            const json = await response.json()
+            return Array.isArray(json) ? json : (json.items || json.data || [])
+          }))
+          if (requestId === this.requestId) this.items = responses.flat()
+          return
+        }
         const params = new URLSearchParams({ country: this.countryIso, neighbors: '1' })
         const url = `${this.apiBaseUrl}/api/flows/latest/?${params.toString()}`
         const res = await fetch(url)
@@ -318,11 +382,11 @@ export default {
           : Array.isArray(json.data)
             ? json.data
             : []
-        this.items = rawItems
+        if (requestId === this.requestId) this.items = rawItems
       } catch (e) {
-        this.error = e.message || 'Failed to load flows'
+        if (requestId === this.requestId) this.error = e.message || 'Failed to load flows'
       } finally {
-        this.loading = false
+        if (requestId === this.requestId) this.loading = false
       }
     },
 
@@ -425,6 +489,12 @@ export default {
 .pf-unit {
   font-size: 11px;
   color: #9ca3af;
+}
+
+.pf-data-time {
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: #fff;
 }
 
 .pf-status {

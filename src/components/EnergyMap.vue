@@ -9,16 +9,261 @@
     </div>
     <div class="layout-shell" :class="{ 'layout-shell--floating-header': shouldFloatHeader }">
       <div class="content-shell">
-        <div
-          ref="agentChatMenu"
-          :class="['header-shell', { 'header-shell--floating': shouldFloatHeader }]"
-        >
-          <AppHeader
-            v-model="headerActiveView"
-            :layers-value="{ irradiance: showIrradianceLayer, wind: showWindLayer }"
-            @layer-change="onHeaderLayerChange"
-            @open-agent="openAgentChat"
-          />
+        <div class="map-controls">
+          <div
+            ref="agentChatMenu"
+            :class="['header-shell', { 'header-shell--floating': shouldFloatHeader }]"
+          >
+            <AppHeader
+              v-model="headerActiveView"
+              :layers-value="{ irradiance: showIrradianceLayer, wind: showWindLayer }"
+              @layer-change="onHeaderLayerChange"
+              @open-agent="openAgentChat"
+            />
+          </div>
+
+          <!-- Price Slider -->
+          <div
+            v-if="heatmapType === 'prices'"
+            :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
+          >
+            <div class="overlay-header">
+              <div class="time-range-buttons">
+                <button
+                  v-for="option in timeRangeOptions"
+                  :key="option.value"
+                  :class="['time-range-button', { active: selectedTimeRange === option.value }]"
+                  :aria-label="option.label"
+                  @click="selectTimeRange(option.value)"
+                >
+                  <span class="time-range-button__label" aria-hidden="true">{{ option.label }}</span>
+                  <span class="time-range-button__short" aria-hidden="true">{{ option.shortLabel }}</span>
+                </button>
+              </div>
+              <div class="slider-info">
+                <span class="time-display">{{ currentTimeDisplay }}</span>
+              </div>
+            </div>
+
+            <div class="slider-row">
+              <div class="play-controls">
+                <button
+                  @click="togglePlay"
+                  :disabled="!hasTimeData || isRefreshing"
+                  :class="['play-button', { 'play-button--playing': isPlaying }]"
+                  :aria-label="isPlaying ? 'Pause' : 'Play'"
+                >
+                  <span class="play-button__icon" aria-hidden="true">{{ isPlaying ? '⏸' : '▶' }}</span>
+                  <span class="play-button__label">{{ isPlaying ? 'Pause' : 'Play' }}</span>
+                </button>
+              </div>
+
+              <!-- Enhanced smooth draggable slider -->
+              <div class="slider-wrapper">
+                <div class="custom-slider">
+                  <!-- Native range input for smooth dragging -->
+                  <input
+                    type="range"
+                    :min="0"
+                    :max="maxTimeIndex"
+                    :value="currentTimeIndex"
+                    :disabled="!hasTimeData || isRefreshing"
+                    class="smooth-range-slider"
+                    aria-label="Time"
+                    :aria-valuetext="currentTimeDisplay"
+                    @input="onSliderInput"
+                    @change="onSliderChange"
+                  />
+
+                  <!-- Custom visual track and progress -->
+                  <div class="slider-track"></div>
+                  <div class="slider-progress" :style="progressStyle"></div>
+                </div>
+
+                <!-- Time tick marks BELOW the slider -->
+                <div v-if="hasTimeData" class="time-ticks-below">
+                  <div
+                    v-for="(tick, index) in timeTicks"
+                    :key="index"
+                    class="time-tick-below"
+                    :style="{ left: tick.position }"
+                    @click="jumpToTick(tick.index)"
+                  >
+                    <div class="tick-mark-below"></div>
+                    <div class="tick-label-below">{{ tick.label }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!hasTimeData && heatmapType === 'prices'" class="no-data-message">
+              Click "Refresh Data" to load historical price data
+            </div>
+          </div>
+
+          <!-- Capacity Slider -->
+          <div
+            v-if="heatmapType === 'capacity'"
+            :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
+          >
+            <div class="overlay-header">
+              <h3>Installed Capacity - {{ timeRangeHeading }} [MW]</h3>
+              <div class="time-range-buttons">
+                <button
+                  v-for="option in timeRangeOptions"
+                  :key="option.value"
+                  :class="['time-range-button', { active: selectedTimeRange === option.value }]"
+                  :aria-label="option.label"
+                  @click="selectTimeRange(option.value)"
+                >
+                  <span class="time-range-button__label" aria-hidden="true">{{ option.label }}</span>
+                  <span class="time-range-button__short" aria-hidden="true">{{ option.shortLabel }}</span>
+                </button>
+              </div>
+              <div class="slider-info">
+                <span class="time-display">{{ currentTimeDisplay }}</span>
+                <span class="capacity-display">{{ totalCapacityDisplay }}</span>
+              </div>
+            </div>
+
+            <div class="slider-row">
+              <div class="play-controls">
+                <button
+                  @click="togglePlay"
+                  :disabled="!hasTimeData || isRefreshing"
+                  :class="['play-button', { 'play-button--playing': isPlaying }]"
+                  :aria-label="isPlaying ? 'Pause' : 'Play'"
+                >
+                  <span class="play-button__icon" aria-hidden="true">{{ isPlaying ? '⏸' : '▶' }}</span>
+                  <span class="play-button__label">{{ isPlaying ? 'Pause' : 'Play' }}</span>
+                </button>
+              </div>
+
+              <!-- Enhanced smooth draggable slider -->
+              <div class="slider-wrapper">
+                <div class="custom-slider">
+                  <!-- Native range input for smooth dragging -->
+                  <input
+                    type="range"
+                    :min="0"
+                    :max="maxTimeIndex"
+                    :value="currentTimeIndex"
+                    :disabled="!hasTimeData || isRefreshing"
+                    class="smooth-range-slider"
+                    aria-label="Time"
+                    :aria-valuetext="currentTimeDisplay"
+                    @input="onSliderInput"
+                    @change="onSliderChange"
+                    @pointerdown="onSliderPointerDown"
+                    @pointerup="onSliderPointerUp"
+                  />
+
+                  <!-- Custom visual track and progress -->
+                  <div class="slider-track"></div>
+                  <div class="slider-progress" :style="progressStyle"></div>
+                </div>
+
+                <!-- Time tick marks BELOW the slider -->
+                <div v-if="hasTimeData" class="time-ticks-below">
+                  <div
+                    v-for="(tick, index) in timeTicks"
+                    :key="index"
+                    class="time-tick-below"
+                    :style="{ left: tick.position }"
+                    @click="jumpToTick(tick.index)"
+                  >
+                    <div class="tick-mark-below"></div>
+                    <div class="tick-label-below">{{ tick.label }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!hasTimeData && heatmapType === 'capacity'" class="no-data-message">
+              Click "Refresh Data" to load historical capacity data
+            </div>
+          </div>
+
+          <!-- Generation Slider -->
+          <div
+            v-if="heatmapType === 'generation'"
+            :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
+          >
+            <div class="overlay-header">
+              <h3>Generation Data - {{ timeRangeHeading }}</h3>
+              <div class="time-range-buttons">
+                <button
+                  v-for="option in timeRangeOptions"
+                  :key="option.value"
+                  :class="['time-range-button', { active: selectedTimeRange === option.value }]"
+                  :aria-label="option.label"
+                  @click="selectTimeRange(option.value)"
+                >
+                  <span class="time-range-button__label" aria-hidden="true">{{ option.label }}</span>
+                  <span class="time-range-button__short" aria-hidden="true">{{ option.shortLabel }}</span>
+                </button>
+              </div>
+              <div class="slider-info">
+                <span class="time-display">{{ currentTimeDisplay }}</span>
+                <span class="generation-display">{{ totalGenerationDisplay }}</span>
+              </div>
+            </div>
+
+            <div class="slider-row slider-row--full">
+              <div class="play-controls">
+                <button
+                  @click="togglePlay"
+                  :disabled="!hasTimeData || isRefreshing"
+                  :class="['play-button', { 'play-button--playing': isPlaying }]"
+                  :aria-label="isPlaying ? 'Pause' : 'Play'"
+                >
+                  <span class="play-button__icon" aria-hidden="true">{{ isPlaying ? '⏸' : '▶' }}</span>
+                  <span class="play-button__label">{{ isPlaying ? 'Pause' : 'Play' }}</span>
+                </button>
+              </div>
+
+              <!-- Enhanced smooth draggable slider -->
+              <div class="slider-wrapper">
+                <div class="custom-slider">
+                  <!-- Native range input for smooth dragging -->
+                  <input
+                    type="range"
+                    :min="0"
+                    :max="maxTimeIndex"
+                    :value="currentTimeIndex"
+                    :disabled="!hasTimeData || isRefreshing"
+                    class="smooth-range-slider"
+                    aria-label="Time"
+                    :aria-valuetext="currentTimeDisplay"
+                    @input="onSliderInput"
+                    @change="onSliderChange"
+                  />
+
+                  <!-- Custom visual track and progress -->
+                  <div class="slider-track"></div>
+                  <div class="slider-progress" :style="progressStyle"></div>
+                </div>
+
+                <!-- Time tick marks BELOW the slider -->
+                <div v-if="hasTimeData" class="time-ticks-below">
+                  <div
+                    v-for="(tick, index) in generationTimeTicks"
+                    :key="index"
+                    class="time-tick-below"
+                    :style="{ left: tick.position }"
+                    @click="jumpToTick(tick.index)"
+                  >
+                    <div class="tick-mark-below"></div>
+                    <div class="tick-label-below">{{ tick.label }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!hasTimeData && heatmapType === 'generation'" class="no-data-message">
+              Click "Refresh Data" to load generation data
+            </div>
+          </div>
         </div>
 
         <!-- FLEX ROW: sidebar + map -->
@@ -220,249 +465,6 @@
           </div>
         </div>
 
-        <!-- Price Slider -->
-        <div
-          v-if="heatmapType === 'prices'"
-          :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
-        >
-          <div class="overlay-header">
-            <div class="time-range-buttons">
-              <button
-                v-for="option in timeRangeOptions"
-                :key="option.value"
-                :class="['time-range-button', { active: selectedTimeRange === option.value }]"
-                :aria-label="option.label"
-                @click="selectTimeRange(option.value)"
-              >
-                <span class="time-range-button__label" aria-hidden="true">{{ option.label }}</span>
-                <span class="time-range-button__short" aria-hidden="true">{{ option.shortLabel }}</span>
-              </button>
-            </div>
-            <div class="slider-info">
-              <span class="time-display">{{ currentTimeDisplay }}</span>
-            </div>
-          </div>
-
-          <div class="slider-row">
-            <div class="play-controls">
-              <button
-                @click="togglePlay"
-                :disabled="!hasTimeData || isRefreshing"
-                :class="['play-button', { 'play-button--playing': isPlaying }]"
-                :aria-label="isPlaying ? 'Pause' : 'Play'"
-              >
-                <span class="play-button__icon" aria-hidden="true">{{ isPlaying ? '⏸' : '▶' }}</span>
-                <span class="play-button__label">{{ isPlaying ? 'Pause' : 'Play' }}</span>
-              </button>
-            </div>
-
-            <!-- Enhanced smooth draggable slider -->
-            <div class="slider-wrapper">
-              <div class="custom-slider">
-                <!-- Native range input for smooth dragging -->
-                <input
-                  type="range"
-                  :min="0"
-                  :max="maxTimeIndex"
-                  :value="currentTimeIndex"
-                  :disabled="!hasTimeData || isRefreshing"
-                  class="smooth-range-slider"
-                  aria-label="Time"
-                  :aria-valuetext="currentTimeDisplay"
-                  @input="onSliderInput"
-                  @change="onSliderChange"
-                />
-
-                <!-- Custom visual track and progress -->
-                <div class="slider-track"></div>
-                <div class="slider-progress" :style="progressStyle"></div>
-              </div>
-
-              <!-- Time tick marks BELOW the slider -->
-              <div v-if="hasTimeData" class="time-ticks-below">
-                <div
-                  v-for="(tick, index) in timeTicks"
-                  :key="index"
-                  class="time-tick-below"
-                  :style="{ left: tick.position }"
-                  @click="jumpToTick(tick.index)"
-                >
-                  <div class="tick-mark-below"></div>
-                  <div class="tick-label-below">{{ tick.label }}</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="!hasTimeData && heatmapType === 'prices'" class="no-data-message">
-            Click "Refresh Data" to load historical price data
-          </div>
-        </div>
-
-        <!-- Capacity Slider -->
-        <div
-          v-if="heatmapType === 'capacity'"
-          :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
-        >
-          <div class="overlay-header">
-            <h3>Installed Capacity - {{ timeRangeHeading }} [MW]</h3>
-            <div class="time-range-buttons">
-              <button
-                v-for="option in timeRangeOptions"
-                :key="option.value"
-                :class="['time-range-button', { active: selectedTimeRange === option.value }]"
-                :aria-label="option.label"
-                @click="selectTimeRange(option.value)"
-              >
-                <span class="time-range-button__label" aria-hidden="true">{{ option.label }}</span>
-                <span class="time-range-button__short" aria-hidden="true">{{ option.shortLabel }}</span>
-              </button>
-            </div>
-            <div class="slider-info">
-              <span class="time-display">{{ currentTimeDisplay }}</span>
-              <span class="capacity-display">{{ totalCapacityDisplay }}</span>
-            </div>
-          </div>
-
-          <div class="slider-row">
-            <div class="play-controls">
-              <button
-                @click="togglePlay"
-                :disabled="!hasTimeData || isRefreshing"
-                :class="['play-button', { 'play-button--playing': isPlaying }]"
-                :aria-label="isPlaying ? 'Pause' : 'Play'"
-              >
-                <span class="play-button__icon" aria-hidden="true">{{ isPlaying ? '⏸' : '▶' }}</span>
-                <span class="play-button__label">{{ isPlaying ? 'Pause' : 'Play' }}</span>
-              </button>
-            </div>
-
-            <!-- Enhanced smooth draggable slider -->
-            <div class="slider-wrapper">
-              <div class="custom-slider">
-                <!-- Native range input for smooth dragging -->
-                <input
-                  type="range"
-                  :min="0"
-                  :max="maxTimeIndex"
-                  :value="currentTimeIndex"
-                  :disabled="!hasTimeData || isRefreshing"
-                  class="smooth-range-slider"
-                  aria-label="Time"
-                  :aria-valuetext="currentTimeDisplay"
-                  @input="onSliderInput"
-                  @change="onSliderChange"
-                  @pointerdown="onSliderPointerDown"
-                  @pointerup="onSliderPointerUp"
-                />
-
-                <!-- Custom visual track and progress -->
-                <div class="slider-track"></div>
-                <div class="slider-progress" :style="progressStyle"></div>
-              </div>
-
-              <!-- Time tick marks BELOW the slider -->
-              <div v-if="hasTimeData" class="time-ticks-below">
-                <div
-                  v-for="(tick, index) in timeTicks"
-                  :key="index"
-                  class="time-tick-below"
-                  :style="{ left: tick.position }"
-                  @click="jumpToTick(tick.index)"
-                >
-                  <div class="tick-mark-below"></div>
-                  <div class="tick-label-below">{{ tick.label }}</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="!hasTimeData && heatmapType === 'capacity'" class="no-data-message">
-            Click "Refresh Data" to load historical capacity data
-          </div>
-        </div>
-
-        <!-- Generation Slider -->
-        <div
-          v-if="heatmapType === 'generation'"
-          :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
-        >
-          <div class="overlay-header">
-            <h3>Generation Data - {{ timeRangeHeading }}</h3>
-            <div class="time-range-buttons">
-              <button
-                v-for="option in timeRangeOptions"
-                :key="option.value"
-                :class="['time-range-button', { active: selectedTimeRange === option.value }]"
-                :aria-label="option.label"
-                @click="selectTimeRange(option.value)"
-              >
-                <span class="time-range-button__label" aria-hidden="true">{{ option.label }}</span>
-                <span class="time-range-button__short" aria-hidden="true">{{ option.shortLabel }}</span>
-              </button>
-            </div>
-            <div class="slider-info">
-              <span class="time-display">{{ currentTimeDisplay }}</span>
-              <span class="generation-display">{{ totalGenerationDisplay }}</span>
-            </div>
-          </div>
-
-          <div class="slider-row slider-row--full">
-            <div class="play-controls">
-              <button
-                @click="togglePlay"
-                :disabled="!hasTimeData || isRefreshing"
-                :class="['play-button', { 'play-button--playing': isPlaying }]"
-                :aria-label="isPlaying ? 'Pause' : 'Play'"
-              >
-                <span class="play-button__icon" aria-hidden="true">{{ isPlaying ? '⏸' : '▶' }}</span>
-                <span class="play-button__label">{{ isPlaying ? 'Pause' : 'Play' }}</span>
-              </button>
-            </div>
-
-            <!-- Enhanced smooth draggable slider -->
-            <div class="slider-wrapper">
-              <div class="custom-slider">
-                <!-- Native range input for smooth dragging -->
-                <input
-                  type="range"
-                  :min="0"
-                  :max="maxTimeIndex"
-                  :value="currentTimeIndex"
-                  :disabled="!hasTimeData || isRefreshing"
-                  class="smooth-range-slider"
-                  aria-label="Time"
-                  :aria-valuetext="currentTimeDisplay"
-                  @input="onSliderInput"
-                  @change="onSliderChange"
-                />
-
-                <!-- Custom visual track and progress -->
-                <div class="slider-track"></div>
-                <div class="slider-progress" :style="progressStyle"></div>
-              </div>
-
-              <!-- Time tick marks BELOW the slider -->
-              <div v-if="hasTimeData" class="time-ticks-below">
-                <div
-                  v-for="(tick, index) in generationTimeTicks"
-                  :key="index"
-                  class="time-tick-below"
-                  :style="{ left: tick.position }"
-                  @click="jumpToTick(tick.index)"
-                >
-                  <div class="tick-mark-below"></div>
-                  <div class="tick-label-below">{{ tick.label }}</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="!hasTimeData && heatmapType === 'generation'" class="no-data-message">
-            Click "Refresh Data" to load generation data
-          </div>
-        </div>
-
       </div>
 
       <!-- Separate Modal Windows for Charts -->
@@ -592,10 +594,15 @@
             <button @click="retrySeparateModalData(modal.id)">Retry</button>
           </div>
 
-          <!-- FLOWS MODAL: uses /api/flows/latest/?country=XX internally -->
+          <!-- Cross-border flows for the selected timeline bucket -->
           <div v-else-if="modal.type === 'powerflow'" class="powerflow-modal-body">
             <PowerFlow
               :country-iso="getCountryISO2ByName(modal.country) || 'BG'"
+              :timestamp="currentTimestamp"
+              :latest="currentTimeIndex === maxTimeIndex"
+              :time-range="selectedTimeRange"
+              :range-start="flowRange.start"
+              :range-end="flowRange.end"
             />
           </div>
 
@@ -606,11 +613,11 @@
             </div>
             <div v-if="modal.meta" class="netflow-summary">
               <div class="netflow-summary-item">
-                <span class="netflow-summary-label">Latest net flow</span>
+                <span class="netflow-summary-label">Selected net flow</span>
                 <!-- net > 0 = net import (green), net < 0 = net export (red) -->
-                <span class="netflow-summary-value" :class="{ 'is-export': (modal.meta.latestNet || 0) < 0 }">
-                  {{ formatMegawatts(Math.abs(modal.meta.latestNet || 0)) }} MW
-                  <small>{{ (modal.meta.latestNet || 0) >= 0 ? 'import' : 'export' }}</small>
+                <span class="netflow-summary-value" :class="{ 'is-export': modal.meta.selectedNet < 0 }">
+                  {{ modal.meta.selectedNet == null ? 'No data' : `${formatMegawatts(Math.abs(modal.meta.selectedNet))} MW` }}
+                  <small v-if="modal.meta.selectedNet != null">{{ modal.meta.selectedNet >= 0 ? 'import' : 'export' }}</small>
                 </span>
               </div>
               <div class="netflow-summary-item">
@@ -847,6 +854,7 @@ import { buildApiUrl } from '@/config/api'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC } from '@/utils/flowDomains'
+import { flowBucket, averageFlowSeries } from '@/utils/flowTimeline'
 import { bindMapTouchGestures } from '@/utils/mapTouchGestures'
 import { scaleSequential } from 'd3-scale'
 import {
@@ -1279,6 +1287,11 @@ export default {
       return Math.max(0, this.availableTimestamps.length - 1)
     },
     
+    flowRange() {
+      const { start, end } = this.getGenerationRangeDates()
+      return { start: start.toISOString(), end: end.toISOString() }
+    },
+
     currentTimestamp() {
       if (this.selectedTimeRange === 'hours' && this.currentTimeIndex === this.maxTimeIndex) {
         const quarterMs = 15 * 60 * 1000
@@ -1626,6 +1639,10 @@ export default {
     // so refresh capacity modals explicitly to pick up the new aggregation and labels.
     selectedTimeRange() {
       this.$nextTick(() => { void this.updateCapacityModalGenerationValues() })
+    },
+
+    currentTimestamp() {
+      this.updateNetFlowReadouts()
     },
 
     currentTimeIndex: {
@@ -3443,6 +3460,14 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       this.flowsData = out
     },
 
+    updateNetFlowReadouts() {
+      const bucket = flowBucket(this.currentTimestamp, this.selectedTimeRange, true)
+      this.separateModals.filter(modal => modal.type === 'netflows' && modal.meta).forEach(modal => {
+        const point = modal.data?.find(point => point.ts === bucket)
+        modal.meta.selectedNet = point?.net ?? null
+      })
+    },
+
     // Country net cross-border flows from /api/flows/country-range/ over the same
     // window as the generation chart. Returns [{ ts, imports, exports, net }]
     // ascending, where net > 0 means net imports.
@@ -3459,7 +3484,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       const { data: response } = await axios.get(buildApiUrl(`flows/country-range/?${params.toString()}`))
       const items = Array.isArray(response) ? response : (response?.items || response?.data || [])
 
-      return items
+      return averageFlowSeries(items
         .map(item => ({
           ts: Date.parse(item.datetime_utc),
           imports: Number(item.imports_mw) || 0,
@@ -3467,7 +3492,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
           net: Number(item.net_mw) || 0
         }))
         .filter(point => Number.isFinite(point.ts))
-        .sort((a, b) => a.ts - b.ts)
+        .sort((a, b) => a.ts - b.ts), this.selectedTimeRange)
     },
 
     normalizeLayerPolygons(latlngs) {
@@ -4205,8 +4230,11 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         if (!modalEl) return
 
         const rect = modalEl.getBoundingClientRect()
-        // Keep the chart's title clear of the pinned mobile view bar
-        const pinnedHeight = document.querySelector('.view-bar')?.offsetHeight || 0
+        // Keep chart titles below the pinned controls at each screen size.
+        const pinnedControls = this.isMobileViewport
+          ? this.$el.querySelector('.view-bar')
+          : this.$el.querySelector('.map-controls')
+        const pinnedHeight = pinnedControls?.offsetHeight || 0
         const scrollTarget = window.scrollY + rect.top - 18 - pinnedHeight
 
         window.scrollTo({
@@ -4613,6 +4641,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
           const peakExport = series.reduce((max, point) => Math.max(max, -point.net), 0)
           modal.meta = {
             latestNet: latestPoint.net ?? 0,
+            selectedNet: null,
             peakExport,
             peakImport
           }
@@ -4621,6 +4650,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         }
 
         modal.data = data
+        if (type === 'netflows') this.updateNetFlowReadouts()
         modal.loading = false
 
         // Wait for DOM update then create chart
@@ -6628,6 +6658,8 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
             }
           },
           async click() {
+            if (iso2 === 'RU' || iso2 === 'UA') return
+
             try {
               vm.closeAllSeparateModals();
               if (vm.isMobileViewport) {
@@ -8208,8 +8240,49 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   width: 100%;
 }
 
-/* Split the header's main row and Layers strip into the page layout so the
-   timeline can sit above the map and the Layers strip below it. */
+.map-controls {
+  display: contents;
+}
+
+/* Keep the controls within the full page so they stay available alongside
+   the chart stack as well as the map. */
+@media (min-width: 769px) {
+  .content-shell {
+    display: contents;
+  }
+
+  .map-controls {
+    position: sticky;
+    top: 0;
+    z-index: 1200;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 0;
+    background: #1f0b39;
+  }
+
+  .map-controls .header-shell,
+  .map-controls .header-shell:not(.header-shell--floating) .app-header {
+    display: block;
+  }
+
+  .map-controls :deep(.header-main),
+  .map-controls :deep(.header-sub) {
+    margin: 0;
+  }
+
+  .map-controls .time-slider-overlay {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    background: #403052;
+  }
+}
+
+/* On small screens, split the header into the page grid so the timeline sits
+   above the map and the Layers strip below it. Desktop keeps one sticky card. */
 .header-shell:not(.header-shell--floating),
 .header-shell:not(.header-shell--floating) .app-header {
   display: contents;
@@ -9153,6 +9226,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 }
 
 .separate-modal-header h4 {
+  color: #fff;
   margin: 0;
   font-size: 12px;
   font-weight: 600;
@@ -9173,7 +9247,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 .separate-modal-window {
   font-size: 11px;
   font-weight: 400;
-  color: rgba(15, 23, 42, 0.5);
+  color: #fff;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -9231,7 +9305,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   font-size: 12px;
   font-weight: 800;
   text-align: left;
-  color: #0f172a;
+  color: #fff;
 }
 
 .separate-modal-close {

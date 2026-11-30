@@ -2,10 +2,6 @@
   <header class="app-header">
     <div class="header-main">
       <div class="header-left">
-        <a class="brand" href="/">
-          visualize<span class="brand-accent">.energy</span>
-        </a>
-
         <nav class="view-tabs" role="tablist" aria-label="Map view">
           <button
             v-for="tab in tabs"
@@ -355,18 +351,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 16px;
   min-width: 0;
-}
-
-.brand {
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--hdr-text);
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.brand-accent {
-  color: var(--hdr-accent-hover);
 }
 
 .view-tabs {
