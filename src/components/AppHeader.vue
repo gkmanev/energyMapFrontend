@@ -574,16 +574,11 @@ onUnmounted(() => {
     margin-left: auto;
   }
 
-  /* A grid item can only stick within its grid area, so the bar's area runs to
-     the last row. It still only paints its own height (align-self: start), and
-     the rest of the page lays out in the rows it overlaps. */
+  /* The view tabs scroll with the page above the map. */
   .view-bar {
-    grid-row: tabs / -1;
+    grid-area: tabs;
     grid-column: 1;
     align-self: start;
-    position: sticky;
-    top: 0;
-    z-index: 1200;
     display: flex;
     align-items: center;
     gap: 8px;

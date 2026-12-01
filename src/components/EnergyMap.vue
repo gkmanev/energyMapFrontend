@@ -7,12 +7,12 @@
         <p>Loading energy data...</p>
       </div>
     </div>
-    <div class="layout-shell" :class="{ 'layout-shell--floating-header': shouldFloatHeader }">
+    <div class="layout-shell">
       <div class="content-shell">
         <div class="map-controls">
           <div
             ref="agentChatMenu"
-            :class="['header-shell', { 'header-shell--floating': shouldFloatHeader }]"
+            class="header-shell"
           >
             <AppHeader
               v-model="headerActiveView"
@@ -105,10 +105,10 @@
           <!-- Capacity Slider -->
           <div
             v-if="heatmapType === 'capacity'"
-            :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
+            :class="['time-slider-overlay', 'time-slider-overlay--capacity', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
           >
             <div class="overlay-header">
-              <h3>Installed Capacity - {{ timeRangeHeading }} [MW]</h3>
+              <h3>Installed Capacity - {{ timeRangeHeading }} [GW]</h3>
               <div class="time-range-buttons">
                 <button
                   v-for="option in timeRangeOptions"
@@ -481,6 +481,7 @@
           :id="'separate-modal-' + modal.id"
           :class="[
             'separate-modal',
+            { 'separate-modal--white-text': ['capacity', 'prices', 'generation'].includes(modal.type) },
             { 'separate-modal--thumbnail': modal.thumbnail, 'separate-modal--mobile': usesStackedModalLayout }
           ]"
           :style="getSeparateModalStyle(modal.id)"
@@ -1258,10 +1259,6 @@ export default {
       return {
         width: `${percentage}%`
       }
-    },
-
-    shouldFloatHeader() {
-      return this.isMobileViewport && this.sliderFloatingEnabled
     },
 
     shouldFloatTimeSlider() {
@@ -4227,10 +4224,10 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         if (!modalEl) return
 
         const rect = modalEl.getBoundingClientRect()
-        // Keep chart titles below the pinned controls at each screen size.
+        // Only the desktop timeline remains above the chart while scrolling.
         const pinnedControls = this.isMobileViewport
-          ? this.$el.querySelector('.view-bar')
-          : this.$el.querySelector('.map-controls')
+          ? null
+          : this.$el.querySelector('.time-slider-overlay')
         const pinnedHeight = pinnedControls?.offsetHeight || 0
         const scrollTarget = window.scrollY + rect.top - 18 - pinnedHeight
 
@@ -7116,9 +7113,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
       const formatValue = this.heatmapType === 'prices'
         ? (val) => val.toFixed(0)
-        : this.heatmapType === 'generation'
-          ? (val) => (val / 1000).toFixed(1)
-          : (val) => this.formatMegawatts(val)
+        : (val) => (val / 1000).toFixed(1)
 
       Object.entries(this.currentDataByISO2).forEach(([iso2, value]) => {
         if (!Number.isFinite(value)) return
@@ -8226,10 +8221,6 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   min-height: 0;
 }
 
-.layout-shell--floating-header {
-  padding-top: 126px;
-}
-
 .content-shell {
   display: grid;
   grid-template-areas:
@@ -8249,26 +8240,18 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   display: contents;
 }
 
-/* Keep the controls within the full page so they stay available alongside
-   the chart stack as well as the map. */
+/* Only the timeline stays visible while scrolling through country charts. */
 @media (min-width: 769px) {
   .content-shell {
     display: contents;
   }
 
   .map-controls {
-    position: sticky;
-    top: 0;
-    z-index: 1200;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 8px 0;
-    background: #1f0b39;
+    display: contents;
   }
 
   .map-controls .header-shell,
-  .map-controls .header-shell:not(.header-shell--floating) .app-header {
+  .map-controls .header-shell .app-header {
     display: block;
   }
 
@@ -8278,6 +8261,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   }
 
   .map-controls .time-slider-overlay {
+    position: sticky;
+    top: 8px;
+    z-index: 1200;
     box-sizing: border-box;
     width: 100%;
     max-width: 100%;
@@ -8287,9 +8273,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 }
 
 /* On small screens, split the header into the page grid so the timeline sits
-   above the map and the Layers strip below it. Desktop keeps one sticky card. */
-.header-shell:not(.header-shell--floating),
-.header-shell:not(.header-shell--floating) .app-header {
+   above the map and the Layers strip below it. */
+.header-shell,
+.header-shell .app-header {
   display: contents;
 }
 
@@ -8304,7 +8290,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 }
 
 /* Give the Layers strip its own rounded surface below the map. */
-.header-shell:not(.header-shell--floating) .header-sub {
+.header-shell .header-sub {
   position: relative;
   z-index: 2;
   margin-top: 10px;
@@ -8317,21 +8303,6 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 .header-shell {
   width: 100%;
   flex-shrink: 0;
-}
-
-.header-shell--floating {
-  position: fixed;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(900px, calc(100% - 24px));
-  box-shadow:
-    0 12px 30px rgba(15, 23, 42, 0.18),
-    0 4px 10px rgba(15, 23, 42, 0.1);
-  background: rgba(14, 17, 30, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  z-index: 1250;
-  backdrop-filter: blur(10px);
 }
 
 .header-logo {
@@ -10136,19 +10107,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 }
 
 @media (max-width: 768px) {
-  /* The brand row scrolls away here, and AppHeader's view bar stays pinned, so
-     the header doesn't float over the page when a chart opens. */
-  .layout-shell--floating-header {
-    padding-top: 12px;
-  }
-
-  .header-shell--floating,
-  .header-shell--floating .app-header {
-    display: contents;
-  }
-
-  /* One grid for the page and the charts, so the view bar can stay pinned past
-     the map. 52px: the bar's 44px plus an 8px gap above the timeline. */
+  /* The tabs scroll in their own row; the selected country's timeline floats. */
   .layout-shell {
     display: grid;
     grid-template-areas:
@@ -10526,7 +10485,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: rgba(148, 163, 184, 0.85);
+  color: #fff;
 }
 .generation-readout {
   display: flex;
@@ -10543,13 +10502,13 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 }
 .generation-readout-total {
   font-size: 12px;
-  color: rgba(203, 213, 245, 0.85);
+  color: #fff;
   font-variant-numeric: tabular-nums;
 }
 .generation-readout-total strong {
   font-size: 15px;
   font-weight: 600;
-  color: #f8fafc;
+  color: #fff;
 }
 .generation-legend {
   list-style: none;
@@ -10573,7 +10532,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #e2e8f0;
+  color: #fff;
   font: inherit;
   font-size: 11px;
   text-align: left;
@@ -10596,7 +10555,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   font-variant-numeric: tabular-nums;
 }
 .generation-legend-share {
-  color: rgba(226, 232, 240, 0.65);
+  color: #fff;
   font-size: 10px;
 }
 .generation-legend-row.is-zero {
@@ -10616,7 +10575,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 }
 .generation-updated {
   font-size: 10px;
-  color: rgba(148, 163, 184, 0.75);
+  color: #fff;
 }
 .generation-chart {
   flex: 1;
@@ -10630,13 +10589,31 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   gap: 12px;
   flex: 1;
   min-height: 0;
+  color: #fff;
+}
+
+.separate-modal--white-text .separate-modal-header,
+.separate-modal--white-text .generation-mode-button,
+.separate-modal--white-text .generation-mode-button:hover,
+.separate-modal--white-text .separate-modal-close,
+.separate-modal--white-text .separate-modal-close:hover,
+.separate-modal--white-text .separate-modal-loading,
+.time-slider-overlay .time-display,
+.time-slider-overlay .capacity-display,
+.time-slider-overlay .generation-display,
+.time-slider-overlay .time-range-button,
+.time-slider-overlay .time-range-button:hover,
+.time-slider-overlay .tick-label-below,
+.time-slider-overlay .time-tick-below:hover .tick-label-below,
+.time-slider-overlay .no-data-message {
+  color: #fff;
 }
 
 .capacity-summary {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  color: #cbd5f5;
+  color: #fff;
   font-size: 12px;
 }
 
@@ -10661,18 +10638,18 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: rgba(148, 163, 184, 0.85);
+  color: #fff;
 }
 
 .capacity-metric-value {
   font-size: 20px;
   font-weight: 600;
-  color: #f8fafc;
+  color: #fff;
 }
 
 .capacity-updated {
   font-size: 15px;
-  color: rgba(255, 255, 255, 0.75);
+  color: #fff;
 }
 
 .capacity-top-techs {
@@ -10693,7 +10670,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   border: 1px solid rgba(148, 163, 184, 0.2);
   flex: 1 1 240px;
   min-width: 0;
-  color: #e2e8f0;
+  color: #fff;
 }
 
 .capacity-tech-color {
@@ -10720,12 +10697,12 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 .capacity-tech-name {
   font-size: 13px;
   font-weight: 600;
-  color: #f8fafc;
+  color: #fff;
 }
 
 .capacity-tech-share {
   font-size: 10px;
-  color: rgba(226, 232, 240, 0.7);
+  color: #fff;
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -10735,11 +10712,11 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   flex-wrap: wrap;
   gap: 14px;
   font-size: 11px;
-  color: rgba(226, 232, 240, 0.85);
+  color: #fff;
 }
 
 .capacity-tech-generation {
-  color: #f8fafc;
+  color: #fff;
   font-weight: 500;
 }
 
