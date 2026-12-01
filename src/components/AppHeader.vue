@@ -120,21 +120,13 @@
           </label>
         </div>
 
-        <div class="menu-account">
-          <template v-if="auth.isAuthenticated">
-            <span class="menu-identity">{{ displayIdentity }}</span>
-            <button type="button" class="menu-link" @click="handleLogout">
-              Logout
-            </button>
-          </template>
-          <template v-else>
+        <div v-if="!auth.isAuthenticated" class="menu-account">
             <RouterLink class="menu-link" to="/login" @click="menuOpen = false">
-              Login
+              Log in
             </RouterLink>
             <RouterLink class="menu-link menu-link--primary" to="/signup" @click="menuOpen = false">
               Sign up
             </RouterLink>
-          </template>
         </div>
       </div>
     </div>
@@ -244,24 +236,9 @@ watch(
 const auth = useAuthStore()
 const menuOpen = ref(false)
 
-const displayIdentity = computed(() => {
-  const user = auth.user
-  if (!user) {
-    return 'Unknown user'
-  }
-
-  const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim()
-  return fullName || user.email || 'Unknown user'
-})
-
 function openAgent() {
   menuOpen.value = false
   emit('open-agent')
-}
-
-async function handleLogout() {
-  menuOpen.value = false
-  await auth.logout()
 }
 
 function onKeydown(event) {
@@ -557,16 +534,6 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-.menu-identity {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  color: var(--hdr-text-soft);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .menu-link {
   flex: 1;
   display: inline-flex;
@@ -582,10 +549,6 @@ onUnmounted(() => {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-}
-
-.menu-account .menu-identity + .menu-link {
-  flex: 0 0 auto;
 }
 
 .menu-link--primary {

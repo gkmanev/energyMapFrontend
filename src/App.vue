@@ -4,27 +4,47 @@
       <RouterLink class="topbar__brand" to="/" aria-label="visualize.energy home">
         visualize<span>.energy</span>
       </RouterLink>
-      <nav class="topbar__nav" aria-label="Account">
-        <RouterLink
+      <nav class="topbar__nav" :class="{ 'topbar__nav--authenticated': auth.isAuthenticated }" aria-label="Account">
+        <!-- <RouterLink
           v-if="auth.isAuthenticated"
           class="topbar__link"
           to="/"
         >
           Dashboard
-        </RouterLink>
+        </RouterLink> -->
 
-        <template v-if="auth.isAuthenticated">
-          <div class="topbar__identity">
-            <span class="topbar__identity-label">Signed in as</span>
-            <strong>{{ displayIdentity }}</strong>
-          </div>
-          <button class="topbar__button" type="button" @click="handleLogout">
-            Logout
+        <div v-if="auth.isAuthenticated" ref="accountMenu" class="account-menu" @focusout="onAccountFocusOut">
+          <button
+            ref="accountToggle"
+            class="topbar__button account-menu__toggle"
+            type="button"
+            aria-label="User account"
+            :aria-expanded="accountOpen"
+            aria-controls="account-dropdown"
+            @click="accountOpen = !accountOpen"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="8" r="4" />
+              <path d="M4 21v-2a8 8 0 0 1 16 0v2" />
+            </svg>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path :d="accountOpen ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'" />
+            </svg>
           </button>
-        </template>
+          <div v-if="accountOpen" id="account-dropdown" class="account-menu__dropdown">
+            <div class="topbar__identity">
+              <span class="topbar__identity-label">Signed in as</span>
+              <strong>{{ displayIdentity }}</strong>
+              <span v-if="auth.user?.email && auth.user.email !== displayIdentity" class="account-menu__email">{{ auth.user.email }}</span>
+            </div>
+            <button class="topbar__button account-menu__logout" type="button" @click="handleLogout">
+              Logout
+            </button>
+          </div>
+        </div>
         <template v-else>
           <RouterLink class="topbar__link" to="/login">
-            Login
+            Log in
           </RouterLink>
           <RouterLink class="topbar__button topbar__button--primary" to="/signup">
             Sign up
@@ -41,11 +61,42 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
-import { RouterLink, RouterView } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/authStore'
 
 const auth = useAuthStore()
+const route = useRoute()
+const accountOpen = ref(false)
+const accountMenu = ref(null)
+const accountToggle = ref(null)
+
+function onAccountPointerDown(event) {
+  if (!accountMenu.value?.contains(event.target)) accountOpen.value = false
+}
+
+function onAccountFocusOut(event) {
+  if (!accountMenu.value?.contains(event.relatedTarget)) accountOpen.value = false
+}
+
+function onAccountKeydown(event) {
+  if (event.key === 'Escape' && accountOpen.value) {
+    accountOpen.value = false
+    accountToggle.value?.focus()
+  }
+}
+
+watch(() => [route.fullPath, auth.isAuthenticated], () => { accountOpen.value = false })
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onAccountPointerDown)
+  document.addEventListener('keydown', onAccountKeydown)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('pointerdown', onAccountPointerDown)
+  document.removeEventListener('keydown', onAccountKeydown)
+})
 const displayIdentity = computed(() => {
   const user = auth.user
   if (!user) {
@@ -57,6 +108,7 @@ const displayIdentity = computed(() => {
 })
 
 async function handleLogout() {
+  accountOpen.value = false
   await auth.logout()
 }
 </script>
@@ -94,6 +146,7 @@ a {
 
 .topbar {
   position: relative;
+  z-index: 2000;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -155,7 +208,7 @@ a {
   display: grid;
   gap: 2px;
   min-width: 0;
-  padding: 0 8px;
+  padding: 4px 4px 14px;
 }
 
 .topbar__identity-label {
@@ -166,9 +219,7 @@ a {
 }
 
 .topbar__identity strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   color: #f8fafc;
   font-size: 14px;
 }
@@ -188,6 +239,46 @@ a {
   color: #042f2e;
 }
 
+.account-menu {
+  position: relative;
+}
+
+.account-menu__toggle {
+  gap: 8px;
+  min-width: 52px;
+}
+
+.account-menu__toggle:hover,
+.account-menu__toggle[aria-expanded='true'],
+.account-menu__logout:hover {
+  background: rgba(143, 128, 244, 0.18);
+  border-color: #8f80f4;
+}
+
+.account-menu__dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 260px;
+  max-width: calc(100vw - 48px);
+  box-sizing: border-box;
+  padding: 14px;
+  border: 1px solid rgba(143, 128, 244, 0.3);
+  border-radius: 12px;
+  background: #1a1230;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+}
+
+.account-menu__email {
+  color: #cfc4f2;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.account-menu__logout {
+  width: 100%;
+}
+
 .app-main {
   flex: 1;
 }
@@ -202,13 +293,6 @@ a {
     max-width: 100%;
   }
 
-  .topbar__identity {
-    padding-inline: 4px;
-  }
-
-  .topbar__identity-label {
-    display: none;
-  }
 }
 
 /* On small screens the account links live in the map header's menu. */
@@ -219,6 +303,10 @@ a {
 
   .topbar__nav {
     display: none;
+  }
+
+  .topbar__nav--authenticated {
+    display: flex;
   }
 }
 </style>

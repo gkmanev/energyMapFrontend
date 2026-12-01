@@ -1,4 +1,12 @@
-import { apiClient } from '@/services/axiosClient'
+import { apiClient, publicApiClient } from '@/services/axiosClient'
+
+export function requestPasswordReset(payload) {
+  return publicApiClient.post('auth/password-reset/', payload)
+}
+
+export function confirmPasswordReset(payload) {
+  return publicApiClient.post('auth/password-reset/confirm/', payload)
+}
 
 export function register(payload) {
   return apiClient.post('auth/register/', payload)

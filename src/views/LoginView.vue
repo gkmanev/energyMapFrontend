@@ -11,6 +11,10 @@
       Your session expired. Please log in again.
     </div>
 
+    <div v-if="route.query.reason === 'password-reset'" class="auth-banner auth-banner--success" role="status">
+      Your password has been reset. Log in with your new password.
+    </div>
+
     <div v-if="!authEnabled" class="auth-banner auth-banner--warning">
       Authentication is not enabled on this backend yet. Anonymous access is currently allowed.
     </div>
@@ -48,6 +52,10 @@
         {{ auth.isLoading ? 'Logging in...' : 'Log in' }}
       </button>
     </form>
+
+    <p class="auth-card__footer">
+      <RouterLink to="/forgot-password">Forgot password?</RouterLink>
+    </p>
 
     <p class="auth-card__footer">
       Need an account?

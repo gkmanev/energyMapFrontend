@@ -28,6 +28,7 @@
             :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
           >
             <div class="overlay-header">
+              <h3>Day-Ahead Price · {{ timeRangeHeading }} [€/MWh]</h3>
               <div class="time-range-buttons">
                 <button
                   v-for="option in timeRangeOptions"
@@ -190,7 +191,7 @@
             :class="['time-slider-overlay', { 'time-slider-overlay--floating': shouldFloatTimeSlider }]"
           >
             <div class="overlay-header">
-              <h3>Generation Data - {{ timeRangeHeading }}</h3>
+              <h3>Generation Data - {{ timeRangeHeading }} [GW]</h3>
               <div class="time-range-buttons">
                 <button
                   v-for="option in timeRangeOptions"
@@ -7115,7 +7116,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
       const formatValue = this.heatmapType === 'prices'
         ? (val) => val.toFixed(0)
-        : (val) => this.formatMegawatts(val)
+        : this.heatmapType === 'generation'
+          ? (val) => (val / 1000).toFixed(1)
+          : (val) => this.formatMegawatts(val)
 
       Object.entries(this.currentDataByISO2).forEach(([iso2, value]) => {
         if (!Number.isFinite(value)) return
@@ -9664,7 +9667,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
-  color: #2d3748;
+  color: #ffffff;
   white-space: nowrap;
 }
 
@@ -10355,7 +10358,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   }
   
   .time-slider-overlay h3 {
-    color: #e2e8f0;
+    color: #ffffff;
   }
   
   .slider-track {

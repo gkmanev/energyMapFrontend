@@ -79,6 +79,12 @@
   color: #fda4af;
 }
 
+.auth-field .auth-field__error {
+  display: block;
+  color: inherit;
+  font-size: inherit;
+}
+
 .auth-submit {
   min-height: 44px;
   margin-top: 2px;
