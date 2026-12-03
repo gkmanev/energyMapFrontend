@@ -1104,7 +1104,7 @@ export default {
       agentChatMessages: createInitialAgentChatMessages(),
       playInterval: null,
       playSpeed: 500,
-      selectedTimeRange: 'hours',
+      selectedTimeRange: 'days',
       timeRangeOptions: [
         { label: 'Hours', shortLabel: '24H', value: 'hours' },
         { label: 'Days', shortLabel: '30D', value: 'days' },
