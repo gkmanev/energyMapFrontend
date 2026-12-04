@@ -1,6 +1,42 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData } from './capacityData.js'
+import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData, generationLookupTotal } from './capacityData.js'
+
+test('BG thermal output reconciles at the combined level without inventing fuel splits', () => {
+  const capacity = [
+    { psr_type: 'B02', installed_capacity_mw: '4000' },
+    { psr_type: 'B04', installed_capacity_mw: 1000 },
+    { psr_type: 'B05', installed_capacity_mw: 500 },
+    { psr_type: 'B25', installed_capacity_mw: 1200 },
+    { psr_type: 'B14', installed_capacity_mw: 2000 }
+  ]
+  const normalized = normalizeCountryCapacity(capacity, 'BG')
+  const thermal = normalized.find(item => item.psr_type === 'THRM')
+  assert.equal(thermal.installed_capacity_mw, 5500)
+  assert.equal(totalInstalledCapacity(normalized), totalInstalledCapacity(capacity))
+  const generation = { 'psr:TCON': 2192.70, 'psr:TCHP': 400, 'psr:TIND': 171.06 }
+  assert.ok(Math.abs(capacityGenerationValue(thermal, generation, 'BG') - 2763.76) < 1e-8)
+  assert.equal(capacityGenerationValue({ psr_type: 'B02' }, generation, 'BG'), 0)
+  assert.equal(capacity[0].psr_type, 'B02')
+})
+
+test('battery discharging matches installed batteries and charging stays consumption', () => {
+  const generation = { 'psr:B98': 150, 'psr:B25': 150, 'psr:B99': -75 }
+  assert.equal(capacityGenerationValue({ psr_type: 'B25' }, generation, 'BG'), 150)
+  assert.equal(capacityGenerationValue({ psr_type: 'B99' }, generation, 'BG'), 0)
+  assert.equal(capacityGenerationValue({ psr_type: 'B25' }, { 'psr:B98': 0, 'psr:B25': 150 }, 'BG'), 0)
+  assert.equal(capacityGenerationValue({ psr_type: 'B25' }, { 'psr:B25': 150 }, 'FR'), 150)
+})
+
+test('actual generation total keeps unmatched output and ignores name aliases and charging', () => {
+  for (const charging of [75, -75]) {
+    assert.equal(generationLookupTotal({
+      'psr:TCON': 2192.7, 'psr:B98': 150, 'psr:B99': charging,
+      'Thermal Condensing': 2192.7, 'thermal condensing': 2192.7,
+      'BESS Discharging': 150, 'BESS Charging': charging
+    }), 2342.7)
+  }
+})
 
 test('GB capacity combines wind and preserves the installed total', () => {
   const items = [

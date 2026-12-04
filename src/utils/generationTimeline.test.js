@@ -1,6 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { aggregateGenerationPower } from './generationTimeline.js'
+import { aggregateGenerationPower, isChargingTechnology } from './generationTimeline.js'
+
+test('charging is excluded for either source sign while discharge remains generation', () => {
+  for (const charging of [75, -75]) {
+    const result = aggregateGenerationPower([
+      row('10:00', 'TCON', '2192.70'), row('10:00', 'B98', '150'),
+      row('10:00', 'B99', charging)
+    ], hour)
+    assert.equal(Object.values(result)[0], 2342.7)
+  }
+  assert.equal(isChargingTechnology({ psr_name: 'BESS Charging' }), true)
+  assert.equal(isChargingTechnology({ psr_type: 'B98', psr_name: 'BESS Discharging' }), false)
+  assert.equal(isChargingTechnology({ psr_type: ' b99 ' }), true)
+})
 
 const hour = timestamp => Math.floor(timestamp / 3600000) * 3600000
 const row = (time, type, value, key = 'generation_mw') => ({

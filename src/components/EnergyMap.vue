@@ -669,7 +669,7 @@
                       <span class="generation-tech-color" :style="{ backgroundColor: row.color }"></span>
                       <span class="generation-legend-name">{{ row.name }}</span>
                       <span class="generation-legend-value">{{ formatMegawatts(row.value) }}</span>
-                      <span class="generation-legend-share">{{ row.hidden ? '–' : formatPercent(row.share) }}</span>
+                      <span class="generation-legend-share">{{ row.hidden ? '–' : row.isCharging ? 'Charging' : formatPercent(row.share) }}</span>
                     </button>
                   </li>
                 </ul>
@@ -703,6 +703,9 @@
               >
                 {{ modal.meta.generationTimestampLabel }}
               </div>
+              <div v-if="modal.meta.charging > 0" class="capacity-updated">Battery charging: {{ formatMegawatts(modal.meta.charging) }} MW (consumption)</div>
+              <div v-if="modal.meta.unmatchedGeneration > 0.01" class="capacity-updated">Generation without matching capacity: {{ formatMegawatts(modal.meta.unmatchedGeneration) }} MW</div>
+              <div v-if="getCountryISO2ByName(modal.country) === 'BG'" class="capacity-updated">Thermal combines all fossil fuels for comparison with ESO plant categories.</div>
               <div v-if="modal.meta.updatedLabel" class="capacity-updated">{{ modal.meta.updatedLabel }}</div>
             </div>
 
@@ -772,10 +775,9 @@ const SUPPORTED_GENERATION_ISO2 = SUPPORTED_CAPACITY_ISO2
 
 const PSR_TYPE_NAME_OVERRIDES = Object.freeze({
   B25: 'BESS',
+  B98: 'BESS Discharging',
   B99: 'BESS Charging'
 })
-const BESS_CHARGING_PSR_TYPE = 'B99'
-const BESS_CHARGING_CAPACITY_PLACEHOLDER_MW = 2
 
 const DEFAULT_MODAL_WIDTH = 350
 const DEFAULT_MODAL_HEIGHT = 280
@@ -866,9 +868,9 @@ import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC } from '@/utils/flowDomains'
 import { flowBucket, averageFlowSeries } from '@/utils/flowTimeline'
-import { aggregateGenerationPower } from '@/utils/generationTimeline'
+import { aggregateGenerationPower, isChargingTechnology } from '@/utils/generationTimeline'
 import { getTechnologyPalette } from '@/utils/technologyColors'
-import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData } from '@/utils/capacityData'
+import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData, generationLookupTotal } from '@/utils/capacityData'
 import { bindMapTouchGestures } from '@/utils/mapTouchGestures'
 import { scaleSequential } from 'd3-scale'
 import {
@@ -2848,14 +2850,15 @@ export default {
         name: item.name,
         color: item.color,
         value: hover ? (hover.values[item.name] || 0) : item.value,
+        isCharging: item.isCharging,
         hidden: hidden.includes(item.name),
         share: 0
       }))
 
       // Total and shares follow what is visible in the stacked chart
-      const total = rows.reduce((sum, row) => (row.hidden ? sum : sum + row.value), 0)
+      const total = rows.reduce((sum, row) => (row.hidden || row.isCharging ? sum : sum + row.value), 0)
       rows.forEach(row => {
-        row.share = !row.hidden && total > 0 ? (row.value / total) * 100 : 0
+        row.share = !row.hidden && !row.isCharging && total > 0 ? (row.value / total) * 100 : 0
       })
 
       modal.readout = {
@@ -2914,7 +2917,7 @@ export default {
       })
 
       const totalCapacity = capacityValues.reduce((sum, value) => sum + (value || 0), 0)
-      const totalGeneration = generationMapped.reduce((sum, value) => sum + (value || 0), 0)
+      const totalGeneration = generationLookupTotal(generationByTech)
       const utilization = totalCapacity > 0 ? (totalGeneration / totalCapacity) * 100 : 0
 
       const capacityShares = capacityValues.map(value => totalCapacity > 0 ? (value / totalCapacity) * 100 : 0)
@@ -2950,6 +2953,8 @@ export default {
       modal.meta = {
         totalCapacity,
         totalGeneration,
+        charging: Math.abs(Number(generationByTech['psr:B99']) || 0),
+        unmatchedGeneration: Math.max(0, totalGeneration - generationMapped.reduce((sum, value) => sum + value, 0)),
         utilization,
         topTechnologies,
         legendItems,
@@ -3035,30 +3040,7 @@ export default {
             })
         : []
 
-      if (!normalizedItems.some(item => item.installed_capacity_mw > 0)) return normalizedItems
-
-      const normalizedBessName = this.normalizeTechnologyKey(PSR_TYPE_NAME_OVERRIDES[BESS_CHARGING_PSR_TYPE])
-      const bessIndex = normalizedItems.findIndex(item => (
-        this.getPsrTypeKey(item.psr_type) === BESS_CHARGING_PSR_TYPE
-        || this.normalizeTechnologyKey(item.psr_name) === normalizedBessName
-      ))
-
-      const bessItem = {
-        psr_type: BESS_CHARGING_PSR_TYPE,
-        psr_name: PSR_TYPE_NAME_OVERRIDES[BESS_CHARGING_PSR_TYPE],
-        installed_capacity_mw: BESS_CHARGING_CAPACITY_PLACEHOLDER_MW
-      }
-
-      if (bessIndex >= 0) {
-        normalizedItems[bessIndex] = {
-          ...normalizedItems[bessIndex],
-          ...bessItem
-        }
-      } else {
-        normalizedItems.push(bessItem)
-      }
-
-      return normalizedItems
+      return normalizedItems.filter(item => !isChargingTechnology(item))
     },
 
     applyAlpha(color, alpha) {
@@ -4859,7 +4841,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         })
 
         const totalCapacity = capacityValues.reduce((sum, value) => sum + (value || 0), 0)
-        const totalGeneration = generationMapped.reduce((sum, value) => sum + (value || 0), 0)
+        const totalGeneration = generationLookupTotal(generationByTech)
         const utilization = totalCapacity > 0 ? (totalGeneration / totalCapacity) * 100 : 0
 
         const capacityShares = capacityValues.map(value => totalCapacity > 0 ? (value / totalCapacity) * 100 : 0)
@@ -4899,6 +4881,8 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         modal.meta = {
           totalCapacity,
           totalGeneration,
+          charging: Math.abs(Number(generationByTech['psr:B99']) || 0),
+          unmatchedGeneration: Math.max(0, totalGeneration - generationMapped.reduce((sum, value) => sum + value, 0)),
           utilization,
           topTechnologies,
           legendItems,
@@ -5184,7 +5168,8 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
             const time = Date.parse(i.datetime_utc);
             if (!Number.isFinite(time)) return;
             if (!byTech.has(tech)) byTech.set(tech, new Map());
-            byTech.get(tech).set(time, Number(i.generation_mw) || 0);
+            const value = Number(i.generation_mw) || 0;
+            byTech.get(tech).set(time, isChargingTechnology(i) ? -Math.abs(value) : value);
           });
 
           const techSummaries = [];
@@ -5203,7 +5188,8 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
               name: tech,
               value: latestValue,
               color: color.border,
-              hasData: data.some(point => point.y > 0)
+              isCharging: items.some(item => (item.psr_name || item.psr_type) === tech && isChargingTechnology(item)),
+              hasData: data.some(point => point.y !== 0)
             });
             datasets.push({
               label: tech,
@@ -5237,7 +5223,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
             });
           }
 
-          const totalGeneration = techSummaries.reduce((sum, entry) => sum + (entry.value || 0), 0);
+          const totalGeneration = techSummaries.reduce((sum, entry) => entry.isCharging ? sum : sum + (entry.value || 0), 0);
           const sortedSummaries = techSummaries
             .slice()
             .sort((a, b) => (b.value || 0) - (a.value || 0));
@@ -5249,7 +5235,8 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
             .map(entry => ({
               name: entry.name,
               value: entry.value || 0,
-              share: totalGeneration > 0 ? (entry.value / totalGeneration) * 100 : 0,
+              isCharging: entry.isCharging,
+              share: !entry.isCharging && totalGeneration > 0 ? (entry.value / totalGeneration) * 100 : 0,
               color: entry.color
             }));
 
@@ -6406,20 +6393,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
           signal: this.currentAbortController?.signal 
         })
 
-        if (Array.isArray(data.items)) {
-          for (const item of data.items) {
-            const dt = new Date(item.datetime_utc)
-            const timestamp = dt.getTime()
-            
-            if (Number.isFinite(timestamp) && !isNaN(timestamp) && Number.isFinite(item.generation_mw)) {
-              if (!timeData[timestamp]) {
-                timeData[timestamp] = 0
-              }
-              
-              timeData[timestamp] += item.generation_mw
-            }
-          }
-        }
+        Object.assign(timeData, aggregateGenerationPower(
+          data.items, timestamp => this.normalizeGenerationTimestamp(timestamp)
+        ))
         
         return Object.keys(timeData).length > 0 ? timeData : null
       } catch (error) {

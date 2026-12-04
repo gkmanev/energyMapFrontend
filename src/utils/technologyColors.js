@@ -20,6 +20,11 @@ const COLORS_BY_PSR = Object.freeze({
   B19: '#2ca02c', // Onshore wind
   B20: '#8c8c73', // Other / grouped sources
   B25: '#64748b', // Battery storage
+  B98: '#64748b', // Battery discharging
+  TCON: '#7f6a4d',
+  TCHP: '#bf8040',
+  TIND: '#a16207',
+  THRM: '#7f6a4d',
   B99: '#64748b', // Battery charging
   BESS: '#64748b',
   WIND: '#2ca02c'

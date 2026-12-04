@@ -1,3 +1,8 @@
+import { isChargingTechnology } from './generationTimeline.js'
+
+const FOSSIL_THERMAL_CODES = ['B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08']
+const ESO_THERMAL_CODES = ['TCON', 'TCHP', 'TIND']
+
 export function totalInstalledCapacity(items) {
   return (items || []).reduce((total, item) => {
     const value = Number(item.installed_capacity_mw)
@@ -20,6 +25,18 @@ export async function fetchCapacityData(country, request) {
 }
 
 export function normalizeCountryCapacity(items, country) {
+  if (country === 'BG') {
+    // ESO classifies thermal output by plant role. Only the combined thermal
+    // capacity can be compared without guessing individual plants' fuels.
+    const thermal = (items || []).filter(item => FOSSIL_THERMAL_CODES.includes(item.psr_type))
+    return [
+      ...(items || []).filter(item => !FOSSIL_THERMAL_CODES.includes(item.psr_type)),
+      ...(thermal.length ? [{
+        psr_type: 'THRM', psr_name: 'Thermal (all fuels)',
+        installed_capacity_mw: totalInstalledCapacity(thermal)
+      }] : [])
+    ]
+  }
   if (country !== 'GB') return items
   const normalized = []
   let wind = null
@@ -41,6 +58,19 @@ export function normalizeCountryCapacity(items, country) {
 
 export function capacityGenerationValue(item, generation, country) {
   const type = String(item.psr_type || '').toUpperCase()
+  if (isChargingTechnology(item)) return 0
+  if (country === 'BG' && type === 'THRM') {
+    return [...ESO_THERMAL_CODES, ...FOSSIL_THERMAL_CODES]
+      .reduce((total, code) => total + (Number(generation[`psr:${code}`]) || 0), 0)
+  }
+  if (['B25', 'BESS'].includes(type)) {
+    // Discharge and installed storage use different source codes. Prefer the
+    // explicit discharge series; aliases must never count the same output twice.
+    for (const code of ['B98', 'B25', 'BESS']) {
+      const value = generation[`psr:${code}`]
+      if (Number.isFinite(value)) return value
+    }
+  }
   if (country === 'GB' && type === 'B20') {
     // This GB capacity category combines bioenergy, waste, conventional hydro,
     // and other renewables. Pumped storage has its own capacity row.
@@ -51,4 +81,11 @@ export function capacityGenerationValue(item, generation, country) {
   if (Number.isFinite(typed)) return typed
   const name = item.psr_name || item.psr_type || 'Unknown'
   return Number(generation[name]) || Number(generation[name.trim().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ')]) || 0
+}
+export function generationLookupTotal(generation) {
+  // The lookup also contains raw and normalized names for each PSR series.
+  // Sum code keys only so those label aliases do not multiply generation.
+  return Object.entries(generation || {}).reduce((total, [key, value]) =>
+    key.startsWith('psr:') && !isChargingTechnology({ psr_type: key.slice(4) })
+      ? total + (Number(value) || 0) : total, 0)
 }
