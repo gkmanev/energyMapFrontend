@@ -697,15 +697,6 @@
                   <span class="capacity-metric-value">{{ formatPercent(modal.meta.utilization) }}</span>
                 </div>
               </div>
-              <div
-                v-if="modal.meta.generationTimestampLabel"
-                class="capacity-updated"
-              >
-                {{ modal.meta.generationTimestampLabel }}
-              </div>
-              <div v-if="modal.meta.charging > 0" class="capacity-updated">Battery charging: {{ formatMegawatts(modal.meta.charging) }} MW (consumption)</div>
-              <div v-if="modal.meta.unmatchedGeneration > 0.01" class="capacity-updated">Generation without matching capacity: {{ formatMegawatts(modal.meta.unmatchedGeneration) }} MW</div>
-              <div v-if="getCountryISO2ByName(modal.country) === 'BG'" class="capacity-updated">Thermal combines all fossil fuels for comparison with ESO plant categories.</div>
               <div v-if="modal.meta.updatedLabel" class="capacity-updated">{{ modal.meta.updatedLabel }}</div>
             </div>
 
@@ -870,7 +861,7 @@ import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC } from '@/utils/flowDomains'
 import { flowBucket, averageFlowSeries } from '@/utils/flowTimeline'
 import { aggregateGenerationPower, isChargingTechnology } from '@/utils/generationTimeline'
 import { getTechnologyPalette } from '@/utils/technologyColors'
-import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData, generationLookupTotal } from '@/utils/capacityData'
+import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData, generationLookupTotal, buildCapacityBarRows } from '@/utils/capacityData'
 import { bindMapTouchGestures } from '@/utils/mapTouchGestures'
 import { scaleSequential } from 'd3-scale'
 import {
@@ -2979,17 +2970,17 @@ export default {
         return
       }
 
-      const barGeneration = this.withInstalledCapacity(generationMapped, capacityValues)
+      const barRows = buildCapacityBarRows(items, generationByTech, iso2)
+      if (JSON.stringify(modal.chart.data.labels) !== JSON.stringify(barRows.map(row => row.label))) {
+        await this.createSeparateModalChart(modal.id)
+        return
+      }
+      const barGeneration = barRows.map(row => row.generation)
       modal.chart.data.datasets[0].data = barGeneration
-      modal.chart.data.datasets[1].data = this.withInstalledCapacity(remainingCapacity, capacityValues)
-      modal.chart.$capacityValues = this.withInstalledCapacity(capacityValues, capacityValues)
+      modal.chart.data.datasets[1].data = barRows.map(row => row.remaining)
+      modal.chart.$capacityValues = barRows.map(row => row.capacity)
       modal.chart.$generationValues = barGeneration
       modal.chart.update('none')
-    },
-
-    // The bar chart only lists technologies with installed capacity
-    withInstalledCapacity(values, capacityValues) {
-      return values.filter((_, index) => capacityValues[index] > 0)
     },
 
     normalizeTechnologyKey(name) {
@@ -4851,8 +4842,6 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         const palettes = items.map(getTechnologyPalette)
         const generationBackgroundColors = palettes.map(p => this.applyAlpha(p.border || defaultPalette.border, 0.85))
         const generationBorderColors = palettes.map(p => p.border || defaultPalette.border)
-        const capacityBackgroundColors = palettes.map(p => this.applyAlpha(p.border || defaultPalette.border, 0.18))
-        const capacityBorderColors = palettes.map(p => this.applyAlpha(p.border || defaultPalette.border, 0.35))
 
         const legendItems = items.map((item, index) => ({
           name: item.psr_name,
@@ -4980,9 +4969,10 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
           return
         }
 
-        const installedOnly = values => this.withInstalledCapacity(values, capacityValues)
-        const barGeneration = installedOnly(generationMapped)
-        const barLabels = installedOnly(labels)
+        const barRows = buildCapacityBarRows(items, generationByTech, iso2)
+        const barGeneration = barRows.map(row => row.generation)
+        const barLabels = barRows.map(row => row.label)
+        const barColors = barRows.map(row => getTechnologyPalette(row).border)
 
         if (chartContainer) {
           // Bars stay the same width for every country: the chart grows with their number
@@ -4999,10 +4989,10 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
             labels: barLabels,
             datasets: [
               {
-                label: 'Current Generation',
+                label: 'Generation / consumption',
                 data: barGeneration,
-                backgroundColor: installedOnly(generationBackgroundColors),
-                borderColor: installedOnly(generationBorderColors),
+                backgroundColor: barColors.map(color => this.applyAlpha(color, 0.85)),
+                borderColor: barColors,
                 borderWidth: 1.5,
                 stack: 'capacity',
                 borderRadius: {
@@ -5015,9 +5005,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
               },
               {
                 label: 'Capacity',
-                data: installedOnly(remainingCapacity),
-                backgroundColor: installedOnly(capacityBackgroundColors),
-                borderColor: installedOnly(capacityBorderColors),
+                data: barRows.map(row => row.remaining),
+                backgroundColor: barColors.map(color => this.applyAlpha(color, 0.18)),
+                borderColor: barColors.map(color => this.applyAlpha(color, 0.35)),
                 borderWidth: 1,
                 stack: 'capacity',
                 borderRadius: {
@@ -5102,9 +5092,12 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
                     const utilisation = installed > 0 ? (generationValue / installed) * 100 : 0
 
                     if (context.datasetIndex === 0) {
+                      if (context.label === 'BESS Charging') return `Charging: ${formatMwValue(Math.abs(generationValue))} MW`
+                      if (context.label === 'BESS Discharging') return `Discharging: ${formatMwValue(generationValue)} MW`
                       return `Generation: ${formatMwValue(generationValue)} MW`
                     }
 
+                    if (context.label === 'BESS Charging' || installed <= 0) return null
                     return `Capacity: ${formatMwValue(installed)} MW (${formatPercentValue(utilisation)})`
                   }
                 }
@@ -5113,7 +5106,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
             interaction: { mode: 'index', axis: 'y', intersect: false }
           }
         }))
-        modal.chart.$capacityValues = installedOnly(capacityValues)
+        modal.chart.$capacityValues = barRows.map(row => row.capacity)
         modal.chart.$generationValues = barGeneration
         this.fitCapacityModalHeight(modalId)
 

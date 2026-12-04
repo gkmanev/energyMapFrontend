@@ -1,6 +1,29 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData, generationLookupTotal } from './capacityData.js'
+import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData, generationLookupTotal, buildCapacityBarRows } from './capacityData.js'
+
+test('capacity bars show both BESS directions without adding charging to capacity or generation totals', () => {
+  const items = [{ psr_type: 'B25', installed_capacity_mw: 1200 }]
+  for (const charging of [75, -75, 0]) {
+    const generation = { 'psr:B98': 150, 'psr:B99': charging }
+    const rows = buildCapacityBarRows(items, generation, 'BG')
+    assert.deepEqual(rows.map(row => row.label), ['BESS Discharging', 'BESS Charging'])
+    assert.equal(rows[0].generation, 150)
+    assert.equal(rows[0].remaining, 1050)
+    assert.equal(rows[1].generation, -Math.abs(charging))
+    assert.equal(rows[1].remaining, 0)
+    assert.equal(rows.reduce((sum, row) => sum + row.capacity, 0), 1200)
+    assert.equal(generationLookupTotal(generation), 150)
+  }
+})
+
+test('BESS activity remains visible without installed battery capacity', () => {
+  const rows = buildCapacityBarRows([], { 'psr:B98': 120, 'psr:B99': -75 }, 'BG')
+  assert.deepEqual(rows.map(row => [row.label, row.capacity, row.generation]), [
+    ['BESS Discharging', 0, 120], ['BESS Charging', 0, -75]
+  ])
+  assert.deepEqual(buildCapacityBarRows([], {}, 'FR'), [])
+})
 
 test('BG thermal output reconciles at the combined level without inventing fuel splits', () => {
   const capacity = [

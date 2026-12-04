@@ -89,3 +89,31 @@ export function generationLookupTotal(generation) {
     key.startsWith('psr:') && !isChargingTechnology({ psr_type: key.slice(4) })
       ? total + (Number(value) || 0) : total, 0)
 }
+
+export function buildCapacityBarRows(items, generation, country) {
+  const rows = (items || [])
+    .filter(item => !isChargingTechnology(item) && Number(item.installed_capacity_mw) > 0)
+    .map(item => {
+      const battery = ['B25', 'BESS', 'B98'].includes(String(item.psr_type).toUpperCase())
+      const capacity = Number(item.installed_capacity_mw)
+      const output = capacityGenerationValue(item, generation, country)
+      return {
+        ...item,
+        label: battery ? 'BESS Discharging' : item.psr_name,
+        capacity,
+        generation: output,
+        remaining: Math.max(0, capacity - output)
+      }
+    })
+  const charging = Math.abs(Number(generation['psr:B99']) || 0)
+  const discharge = capacityGenerationValue({ psr_type: 'B25' }, generation, country)
+  const battery = rows.some(row => row.label === 'BESS Discharging')
+  if (!battery && (charging > 0 || discharge > 0)) {
+    rows.push({ psr_type: 'B98', label: 'BESS Discharging', capacity: 0, generation: discharge, remaining: 0 })
+  }
+  if (battery || charging > 0 || discharge > 0) {
+    // Charging is consumption, with no extra installed capacity to count.
+    rows.push({ psr_type: 'B99', label: 'BESS Charging', capacity: 0, generation: -charging, remaining: 0 })
+  }
+  return rows
+}
