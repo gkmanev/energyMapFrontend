@@ -42,7 +42,7 @@
                 </button>
               </div>
               <div class="slider-info">
-                <span class="time-display">{{ currentTimeDisplay }}</span>
+                <span class="time-display digital-clock">{{ currentTimeDisplay }}</span>
               </div>
             </div>
 
@@ -122,7 +122,7 @@
                 </button>
               </div>
               <div class="slider-info">
-                <span class="time-display">{{ currentTimeDisplay }}</span>
+                <span class="time-display digital-clock">{{ currentTimeDisplay }}</span>
                 <span class="capacity-display">{{ totalCapacityDisplay }}</span>
               </div>
             </div>
@@ -205,7 +205,7 @@
                 </button>
               </div>
               <div class="slider-info">
-                <span class="time-display">{{ currentTimeDisplay }}</span>
+                <span class="time-display digital-clock">{{ currentTimeDisplay }}</span>
                 <span class="generation-display">{{ totalGenerationDisplay }}</span>
               </div>
             </div>
@@ -9605,7 +9605,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
 .time-slider-overlay h3 {
   margin: 0;
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 600;
   color: #ffffff;
   white-space: nowrap;
@@ -9673,8 +9673,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 }
 
 .time-display {
-  font-weight: 600;
-  color: #667eea;
+  font-weight: 700;
+  font-size: 16px;
+  color: #ff2638;
 }
 
 .generation-display {
@@ -10567,7 +10568,6 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 .separate-modal--white-text .separate-modal-close,
 .separate-modal--white-text .separate-modal-close:hover,
 .separate-modal--white-text .separate-modal-loading,
-.time-slider-overlay .time-display,
 .time-slider-overlay .capacity-display,
 .time-slider-overlay .generation-display,
 .time-slider-overlay .time-range-button,
@@ -10576,6 +10576,10 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 .time-slider-overlay .time-tick-below:hover .tick-label-below,
 .time-slider-overlay .no-data-message {
   color: #fff;
+}
+
+.time-slider-overlay .time-display {
+  color: #ff2638;
 }
 
 .capacity-summary {

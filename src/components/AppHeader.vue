@@ -18,24 +18,11 @@
         </nav>
       </div>
 
-      <div class="header-right">
-        <span class="clock" :title="clockFull">
-          <svg
-            class="icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 7v5l3 3" />
-          </svg>
-          {{ clockShort }}
-        </span>
+      <span class="clock header-clock digital-clock" :title="clockFull">
+        {{ clockShort }}
+      </span>
 
+      <div class="header-right">
         <button type="button" class="btn-agent" @click="emit('open-agent')">
           <svg
             class="icon"
@@ -148,7 +135,7 @@
         </button>
       </nav>
 
-      <span class="clock" :title="clockFull">{{ clockShort }}</span>
+      <span class="clock digital-clock" :title="clockFull">{{ clockShort }}</span>
     </div>
 
     <div class="header-sub">
@@ -314,12 +301,17 @@ onUnmounted(() => {
 }
 
 .header-main {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 10px 16px;
   flex-wrap: wrap;
+}
+
+.header-right {
+  justify-self: end;
 }
 
 .header-left,
@@ -368,8 +360,9 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
-  color: var(--hdr-text-faint);
+  font-size: 18px;
+  font-weight: 700;
+  color: #ff2638;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -559,12 +552,13 @@ onUnmounted(() => {
 
 @media (max-width: 768px) {
   .header-main {
+    display: flex;
     flex-wrap: wrap;
     padding: 8px 12px 4px;
   }
 
   .header-left .view-tabs,
-  .header-right .clock,
+  .header-clock,
   .header-right .btn-agent {
     display: none;
   }

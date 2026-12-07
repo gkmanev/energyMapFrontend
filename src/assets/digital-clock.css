@@ -1,0 +1,15 @@
+/* DSEG by keshikan; see fonts/DSEG-LICENSE.txt. */
+@font-face {
+  font-family: 'DSEG Clock';
+  src: url('./fonts/DSEG7Classic-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0030-003A;
+}
+
+.digital-clock {
+  font-family: 'DSEG Clock', system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  text-shadow: 0 0 6px rgb(255 38 56 / 25%);
+}
