@@ -11134,9 +11134,9 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   transition: opacity 0.25s ease;
 }
 
-:deep(.xb-flows--zooming) {
-  opacity: 0;
-  transition-duration: 0.1s;
+/* Follow Leaflet's zoom animation; outside it, transform changes must be instant */
+:deep(.leaflet-zoom-anim .xb-flows) {
+  transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0, 0, 0.25, 1);
 }
 
 :deep(.xb-flows--stale) {

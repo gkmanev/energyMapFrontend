@@ -19,7 +19,10 @@ echarts.use([GraphChart, LinesChart, GridComponent, CanvasRenderer])
 //
 // The chart lives in a Leaflet pane, so it pans with the map for free. It covers the
 // viewport plus padding and is redrawn from layer points after every pan or zoom,
-// using a pixel-for-pixel cartesian grid.
+// using a pixel-for-pixel cartesian grid. While a zoom animates or a pinch/two-finger
+// pan is in progress (touch moves the map that way, not by moving the pane), the
+// canvas is moved and scaled with a CSS transform the same way Leaflet's own vector
+// renderer does, then redrawn once the gesture ends.
 
 const ARROW_COLOR = '#718adb'
 const NODE_SIZE = 26 // invisible node circle: arrows stop at its edge, clear of the badge
@@ -43,17 +46,20 @@ export const CrossBorderFlowLayer = L.Layer.extend({
   },
 
   onAdd(map) {
-    this._root = L.DomUtil.create('div', 'xb-flows', this.getPane())
+    // leaflet-zoom-animated: Leaflet's CSS transitions the transform during zoom animations
+    this._root = L.DomUtil.create('div', 'xb-flows leaflet-zoom-animated', this.getPane())
     this._chart = echarts.init(this._root, null, { renderer: 'canvas' })
     this._entered = false
     this._particlesHidden = false
-    map.on('zoomstart', this._onZoomStart, this)
+    map.on('zoom', this._onZoom, this)
+    map.on('zoomanim', this._onAnimZoom, this)
     map.on('zoomend moveend viewreset resize', this._onViewChange, this)
     this._render('static')
   },
 
   onRemove(map) {
-    map.off('zoomstart', this._onZoomStart, this)
+    map.off('zoom', this._onZoom, this)
+    map.off('zoomanim', this._onAnimZoom, this)
     map.off('zoomend moveend viewreset resize', this._onViewChange, this)
     clearTimeout(this._particleTimer)
     this._chart?.dispose()
@@ -80,26 +86,45 @@ export const CrossBorderFlowLayer = L.Layer.extend({
     return this
   },
 
-  _onZoomStart() {
-    this._root?.classList.add('xb-flows--zooming')
+  // Pinch and two-finger pan fire `zoom` on every frame without moving the map pane
+  _onZoom() {
+    this._updateTransform(this._map.getCenter(), this._map.getZoom())
+  },
+
+  // Animated zooms (buttons, wheel, end of a pinch) announce their target up front
+  _onAnimZoom(event) {
+    this._updateTransform(event.center, event.zoom)
+  },
+
+  // Moves and scales the last drawing to where the map now shows it (as L.Renderer does)
+  _updateTransform(center, zoom) {
+    const map = this._map
+    if (!map || !this._root || !this._renderedCenter) return
+    const scale = map.getZoomScale(zoom, this._renderedZoom)
+    const viewHalf = map.getSize().multiplyBy(0.5 + this.options.padding)
+    const currentCenterPoint = map.project(this._renderedCenter, zoom)
+    const topLeftOffset = viewHalf.multiplyBy(-scale)
+      .add(currentCenterPoint)
+      .subtract(map._getNewPixelOrigin(center, zoom))
+    L.DomUtil.setTransform(this._root, topLeftOffset, scale)
   },
 
   _onViewChange() {
     // Layout refreshes fire moveend/resize without moving anything; redrawing then
     // would cut the draw-in animation short
-    if (this._viewKey() === this._renderedViewKey) {
-      this._root?.classList.remove('xb-flows--zooming')
-      return
-    }
+    if (this._viewKey() === this._renderedViewKey) return
     this._render('static')
   },
 
+  // Everything that decides where things land on screen. The pixel origin matters:
+  // a two-finger pan changes it while the pane offset stays the same.
   _viewKey() {
     const map = this._map
     if (!map) return null
     const origin = map.containerPointToLayerPoint([0, 0]).round()
+    const pixelOrigin = map.getPixelOrigin()
     const size = map.getSize()
-    return `${map.getZoom()}|${origin.x},${origin.y}|${size.x}x${size.y}`
+    return `${map.getZoom()}|${origin.x},${origin.y}|${pixelOrigin.x},${pixelOrigin.y}|${size.x}x${size.y}`
   },
 
   // mode: 'enter' (draw-in animation), 'update' (morph to new data) or 'static' (instant)
@@ -113,13 +138,14 @@ export const CrossBorderFlowLayer = L.Layer.extend({
     const pad = size.multiplyBy(this.options.padding)
     const min = map.containerPointToLayerPoint(pad.multiplyBy(-1)).round()
     const dims = size.add(pad.multiplyBy(2)).round()
-    L.DomUtil.setPosition(root, min)
+    L.DomUtil.setPosition(root, min) // also clears any gesture transform
     root.style.width = `${dims.x}px`
     root.style.height = `${dims.y}px`
-    root.classList.remove('xb-flows--zooming')
     root.classList.toggle('xb-flows--stale', this._stale)
     chart.resize({ width: dims.x, height: dims.y })
     this._renderedViewKey = this._viewKey()
+    this._renderedCenter = map.getCenter()
+    this._renderedZoom = map.getZoom()
 
     const scale = clamp(0.6 + (map.getZoom() - 3.5) * 0.22, 0.55, 1.45)
     const toPixel = latlng => {
