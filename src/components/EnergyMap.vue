@@ -859,6 +859,14 @@ import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC } from '@/utils/flowDomains'
 import { flowBucket, averageFlowSeries } from '@/utils/flowTimeline'
+import {
+  HOUR_MS,
+  createLimiter,
+  flowSampleHours,
+  hourlyBorderFlows,
+  netBorderFlows,
+  pickCompleteSnapshot,
+} from '@/utils/crossBorderFlows'
 import { aggregateGenerationPower, isChargingTechnology } from '@/utils/generationTimeline'
 import { getTechnologyPalette } from '@/utils/technologyColors'
 import { totalInstalledCapacity, normalizeCountryCapacity, capacityGenerationValue, fetchCapacityData, generationLookupTotal, buildCapacityBarRows } from '@/utils/capacityData'
@@ -1035,6 +1043,18 @@ export default {
         ['GB','FR'], ['GB','NL'], ['GB','BE'], ['GB','NO'], ['GB','DK'], ['GB','IE'],
       ],
       maxFlowAbsMW: 4000, // used to scale line width; adjust after first fetch
+      // Cross-border flow arrows on the generation map
+      generationFlowRequestId: 0,
+      // Non-reactive: hourly snapshot cache, Leaflet layer, timers
+      flowRuntime: markRaw({
+        cache: new Map(),
+        layer: null,
+        current: null,
+        timer: null,
+        prefetchKey: null,
+        limiter: createLimiter(4),
+        prefetchLimiter: createLimiter(2),
+      }),
       // Modal drag and resize state
       modalPosition: { x: 0, y: 0 },
       modalSize: { width: 560, height: Math.floor(window.innerHeight * 0.7) },
@@ -1616,6 +1636,7 @@ export default {
           }
         }
         this.updateColorScheme()
+        this.queueGenerationFlowUpdate()
         this.$nextTick(() => {
           this.updateMapBadges()
           // Each view has its own timeline, so the space above the map changes
@@ -1634,6 +1655,7 @@ export default {
 
     currentTimestamp() {
       this.updateNetFlowReadouts()
+      this.queueGenerationFlowUpdate()
     },
 
     currentTimeIndex: {
@@ -3983,6 +4005,177 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         await new Promise(r => setTimeout(r, 50))
       }
       this.updateFlowsOverlay()
+    },
+
+    // ---- Cross-border flows on the generation map ----------------------------------
+
+    queueGenerationFlowUpdate() {
+      const runtime = this.flowRuntime
+      clearTimeout(runtime.timer)
+      if (!this.map || this.heatmapType !== 'generation' || !this.hasTimeData) {
+        this.clearGenerationFlows()
+        return
+      }
+      // Scrubbing the slider fires many steps; only the one it settles on is fetched
+      runtime.timer = setTimeout(() => { void this.updateGenerationFlows() }, 90)
+    },
+
+    clearGenerationFlows() {
+      const runtime = this.flowRuntime
+      clearTimeout(runtime.timer)
+      this.generationFlowRequestId++
+      runtime.current = null
+      if (runtime.layer) {
+        runtime.layer.remove()
+        runtime.layer = null
+      }
+    },
+
+    // Directed flows for one UTC hour across all of Europe, cached per hour. A one-hour
+    // window is ~100 KB; recent hours that come back empty are retried after 2 minutes
+    // because the source publishes with a delay.
+    getFlowSnapshot(hour, { prefetch = false } = {}) {
+      const runtime = this.flowRuntime
+      const cached = runtime.cache.get(hour)
+      if (cached) {
+        const recent = hour > Date.now() - 6 * HOUR_MS
+        const expired = cached.settled && !cached.nonEmpty && recent && Date.now() - cached.at > 120000
+        if (!expired) return cached.promise
+      }
+      const entry = { at: Date.now(), settled: false, nonEmpty: false }
+      const limit = prefetch ? runtime.prefetchLimiter : runtime.limiter
+      entry.promise = limit(async () => {
+        const params = new URLSearchParams({
+          start: new Date(hour).toISOString(),
+          end: new Date(hour + HOUR_MS).toISOString(),
+        })
+        const { data } = await axios.get(buildApiUrl(`flows/range/?${params}`), { timeout: 30000 })
+        const rows = Array.isArray(data) ? data : (data?.items || data?.data || [])
+        return hourlyBorderFlows(rows, hour)
+      }).then(snapshot => {
+        entry.settled = true
+        entry.nonEmpty = Object.keys(snapshot).length > 0
+        return snapshot
+      }, error => {
+        runtime.cache.delete(hour)
+        throw error
+      })
+      runtime.cache.set(hour, entry)
+      if (runtime.cache.size > 500) {
+        runtime.cache.delete(runtime.cache.keys().next().value)
+      }
+      return entry.promise
+    },
+
+    async updateGenerationFlows() {
+      const requestId = ++this.generationFlowRequestId
+      const runtime = this.flowRuntime
+      const range = this.selectedTimeRange
+      const bucket = Number(this.currentTimestamp)
+      const isLatest = this.currentTimeIndex >= this.maxTimeIndex
+      const isCurrent = () => requestId === this.generationFlowRequestId
+
+      this.generationFlowStatus = 'loading'
+      runtime.layer?.setStale(true)
+
+      const load = hour => this.getFlowSnapshot(hour).catch(error => {
+        console.warn('Failed to load cross-border flows for', new Date(hour).toISOString(), error)
+        return null
+      })
+
+      const hours = flowSampleHours(bucket, range)
+      const snapshots = await Promise.all(hours.map(load))
+      if (!isCurrent()) return
+      let usable = hours
+        .map((hour, index) => ({ hour, snapshot: snapshots[index] }))
+        .filter(({ snapshot }) => snapshot && Object.keys(snapshot).length)
+
+      // Hourly view: the newest hours are published with a delay and single hours can
+      // be missing, so step back to the nearest hour that has data. For "now", look at
+      // the last few published hours and take the newest one that is close to complete.
+      if (!usable.length && range === 'hours') {
+        const bucketHour = Math.floor(bucket / HOUR_MS) * HOUR_MS
+        const lastComplete = Math.floor(Date.now() / HOUR_MS) * HOUR_MS - HOUR_MS
+        const startHour = Math.min(bucketHour, lastComplete)
+        const wanted = isLatest ? 3 : 1
+        const found = []
+        for (let step = startHour === bucketHour ? 1 : 0; step <= (isLatest ? 8 : 2) && found.length < wanted; step++) {
+          const hour = startHour - step * HOUR_MS
+          const snapshot = await load(hour)
+          if (!isCurrent()) return
+          if (snapshot && Object.keys(snapshot).length) found.push({ hour, snapshot })
+        }
+        const chosen = pickCompleteSnapshot(found)
+        if (chosen) usable = [chosen]
+      }
+
+      if (!usable.length) {
+        runtime.current = null
+        runtime.layer?.setData({ flows: [] })
+        return
+      }
+
+      runtime.current = { flows: netBorderFlows(usable.map(({ snapshot }) => snapshot)) }
+      this.drawGenerationFlows()
+      this.prefetchGenerationFlows()
+    },
+
+    drawGenerationFlows() {
+      const runtime = this.flowRuntime
+      const current = runtime.current
+      if (!current || !this.map) return
+
+      // Arrows run from the exporting country's centre to the importing country's centre
+      const flows = current.flows
+        .filter(flow => flow.mw >= 5)
+        .map(flow => {
+          const fromCenter = this.getCountryCenter(flow.from)
+          const toCenter = this.getCountryCenter(flow.to)
+          if (!fromCenter || !toCenter) return null
+          return { ...flow, fromLatLng: L.latLng(fromCenter), toLatLng: L.latLng(toCenter) }
+        })
+        .filter(Boolean)
+
+      this.ensureGenerationFlowLayer().then(layer => {
+        // The view may have changed while ECharts was loading
+        if (layer && runtime.current === current) layer.setData({ flows })
+      })
+    },
+
+    // ECharts is only downloaded once the generation map first shows flows
+    async ensureGenerationFlowLayer() {
+      const runtime = this.flowRuntime
+      if (runtime.layer) return runtime.layer
+      runtime.layerModule ||= import('@/utils/crossBorderFlowLayer')
+      const { CrossBorderFlowLayer } = await runtime.layerModule
+      if (!runtime.layer && runtime.current && this.map) {
+        runtime.layer = new CrossBorderFlowLayer({ pane: 'crossBorderFlowsPane' })
+        runtime.layer.addTo(this.map)
+      }
+      return runtime.layer
+    },
+
+    // Warm the cache so playback and scrubbing do not wait on the network: every hour
+    // of the 24-hour view, or the neighbouring steps of the longer views.
+    prefetchGenerationFlows() {
+      const runtime = this.flowRuntime
+      const timeline = this.availableGenerationTimestamps
+      if (!timeline.length) return
+      const range = this.selectedTimeRange
+      let buckets
+      if (range === 'hours') {
+        const key = `hours:${timeline[0]}`
+        if (runtime.prefetchKey === key) return
+        runtime.prefetchKey = key
+        buckets = [...timeline].reverse()
+      } else {
+        const index = Math.min(this.currentTimeIndex, timeline.length - 1)
+        buckets = [timeline[index + 1], timeline[index - 1], timeline[index + 2]].filter(Number.isFinite)
+      }
+      buckets
+        .flatMap(bucket => flowSampleHours(bucket, range))
+        .filter(hour => !runtime.cache.has(hour))
+        .forEach(hour => { this.getFlowSnapshot(hour, { prefetch: true }).catch(() => {}) })
     },
 
     closeAllSeparateModals() {
@@ -6790,6 +6983,12 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
         this.map.getPane('flowsPane').style.zIndex = 650 // above overlay pane
         this.map.getPane('flowsPane').style.pointerEvents = 'none'
       }
+      if (!this.map.getPane('crossBorderFlowsPane')) {
+        // Above the heatmap, below the value badges (markerPane is 600)
+        const pane = this.map.createPane('crossBorderFlowsPane')
+        pane.style.zIndex = 590
+        pane.style.pointerEvents = 'none'
+      }
       this.ensureIrradiancePane()
       this.bindMapResizeObserver()
 
@@ -6798,6 +6997,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       this.map.on('zoomend moveend', this.handleMapViewportChange)
       this.map.on('moveend zoomend', this.onWindMapViewportChange)
       void this.redrawFlowsWhenReady()
+      this.queueGenerationFlowUpdate()
       this.queueMapLayoutRefresh()
 
       if (this.showIrradianceLayer) {
@@ -8142,6 +8342,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       this.mapBadgeLayer = null
     }
     this.clearFlowsOverlay()
+    this.clearGenerationFlows()
     if (this.map) {
       this.map.off('zoomend moveend', this.handleMapViewportChange)
       this.map.off('moveend zoomend', this.onWindMapViewportChange)
@@ -10922,6 +11123,24 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
   to {
     stroke-dashoffset: -48;
   }
+}
+
+/* ---- Cross-border flows (generation map, ECharts canvas in a Leaflet pane) ---- */
+:deep(.xb-flows) {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+:deep(.xb-flows--zooming) {
+  opacity: 0;
+  transition-duration: 0.1s;
+}
+
+:deep(.xb-flows--stale) {
+  opacity: 0.5;
 }
 
 :deep(.wind-particle-canvas) {

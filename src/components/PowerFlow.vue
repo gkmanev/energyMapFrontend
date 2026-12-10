@@ -17,6 +17,7 @@
       Loading flows…
     </div>
     <div v-else-if="!selectedItems.length" class="pf-status">No flow data for the selected time.</div>
+    <div v-else-if="!neighboursWithFlow.length" class="pf-status">No non-zero cross-border flows reported for this snapshot.</div>
 
     <!-- responsive square wrapper -->
     <div v-else class="pf-svg-wrapper">
@@ -98,7 +99,7 @@
 </template>
 
 <script>
-import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC } from '@/utils/flowDomains'
+import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC, aggregateCountryFlows, isExcludedFlowCountry, latestCountryFlowSnapshot } from '@/utils/flowDomains'
 import { API_ROOT_URL } from '@/config/api'
 import { flowBucket } from '@/utils/flowTimeline'
 
@@ -123,19 +124,19 @@ const COUNTRY_NEIGHBOURS = {
   FR: ['BE', 'LU', 'DE', 'CH', 'IT', 'ES', 'AD', 'GB'],
   GB: ['IE', 'FR', 'NL', 'BE', 'NO', 'DK'],
   GE: ['RU', 'AM', 'AZ', 'TR'],
-  GR: ['AL', 'MK', 'BG', 'TR'],
+  GR: ['AL', 'MK', 'BG', 'TR', 'IT'],
   HR: ['SI', 'HU', 'RS', 'BA', 'ME'],
   HU: ['AT', 'SK', 'UA', 'RO', 'RS', 'HR', 'SI'],
   IE: ['GB'],
   IS: [],
-  IT: ['FR', 'CH', 'AT', 'SI'],
+  IT: ['FR', 'CH', 'AT', 'SI', 'GR', 'ME', 'MT'],
   LI: ['AT', 'CH'],
   LT: ['LV', 'PL', 'BY', 'RU'],
   LU: ['BE', 'FR', 'DE'],
   LV: ['EE', 'LT', 'RU', 'BY'],
   MC: ['FR'],
   MD: ['RO', 'UA'],
-  ME: ['HR', 'BA', 'RS', 'XK', 'AL'],
+  ME: ['HR', 'BA', 'RS', 'XK', 'AL', 'IT'],
   MK: ['AL', 'GR', 'RS', 'BG', 'XK'],
   MT: ['IT'],
   NL: ['BE', 'DE', 'GB'],
@@ -221,6 +222,7 @@ export default {
       loading: false,
       error: null,
       items: [],
+      latestSnapshotFallback: false,
       requestId: 0,
       // square viewBox -> easier responsive layout
       W: 350,
@@ -236,19 +238,12 @@ export default {
     requestKey() {
       return JSON.stringify([this.countryIso, this.apiBaseUrl, this.rangeStart, this.rangeEnd, this.timeRange, this.latest])
     },
-    centerEic() {
-      return FLOW_EIC_BY_ISO[this.countryIso === 'UK' ? 'GB' : this.countryIso]
-    },
-    centerEicCodes() {
-      const value = this.centerEic
-      return Array.isArray(value) ? value : value ? [value] : []
-    },
     centerName() {
       return NAME_BY_ISO[this.countryIso] || this.countryIso
     },
     latestTimestamp() {
       let latest = null
-      for (const row of this.items) {
+      for (const row of this.latestItems) {
         if (!row.datetime_utc) continue
         const ts = new Date(row.datetime_utc).getTime()
         if (Number.isNaN(ts)) continue
@@ -257,13 +252,7 @@ export default {
       return latest
     },
     latestItems() {
-      const ts = this.latestTimestamp
-      if (ts === null) return []
-      return this.items.filter((row) => {
-        if (!row.datetime_utc) return false
-        const rowTs = new Date(row.datetime_utc).getTime()
-        return !Number.isNaN(rowTs) && rowTs === ts
-      })
+      return latestCountryFlowSnapshot(this.items, this.countryIso)
     },
     selectedItems() {
       if (this.latest || this.timestamp == null) return this.latestItems
@@ -292,33 +281,15 @@ export default {
         options.minute = '2-digit'
         options.timeZoneName = 'short'
       }
-      const label = isLatest ? 'Latest data' : `${({ hours: 'Hourly', days: 'Daily', months: 'Monthly', years: 'Yearly' })[this.timeRange] || 'Hourly'} average`
+      const label = isLatest ? (this.latestSnapshotFallback ? 'Latest available border snapshot' : 'Latest data') : `${({ hours: 'Hourly', days: 'Daily', months: 'Monthly', years: 'Yearly' })[this.timeRange] || 'Hourly'} average`
       return `${label}: ${new Date(timestamp).toLocaleString('en-GB', options)}`
     },
     aggregated() {
-      const res = {}
-      if (!this.centerEicCodes.length) return res
-      const centerCodeSet = new Set(this.centerEicCodes)
-      for (const row of this.selectedItems) {
-        const { out_domain_eic, in_domain_eic, quantity_mw } = row
-        if (!quantity_mw) continue
-        if (centerCodeSet.has(out_domain_eic)) {
-          const iso = FLOW_ISO_BY_EIC[in_domain_eic]
-          if (!iso) continue
-          if (!res[iso]) res[iso] = { import: 0, export: 0 }
-          res[iso].export += quantity_mw
-        } else if (centerCodeSet.has(in_domain_eic)) {
-          const iso = FLOW_ISO_BY_EIC[out_domain_eic]
-          if (!iso) continue
-          if (!res[iso]) res[iso] = { import: 0, export: 0 }
-          res[iso].import += quantity_mw
-        }
-      }
-      return res
+      return aggregateCountryFlows(this.selectedItems, this.countryIso)
     },
     neighbours() {
       const r = 110
-      const configured = COUNTRY_NEIGHBOURS[this.countryIso] || []
+      const configured = (COUNTRY_NEIGHBOURS[this.countryIso] || []).filter(iso => !isExcludedFlowCountry(iso))
       const dynamic = Object.keys(this.aggregated).filter(
         (iso) => iso !== this.countryIso && !configured.includes(iso),
       )
@@ -348,29 +319,34 @@ export default {
   },
 
   methods: {
+    async fetchRangeFlows(start, end, resolution) {
+      const neighbours = (COUNTRY_NEIGHBOURS[this.countryIso] || []).filter(iso => FLOW_EIC_BY_ISO[iso === 'UK' ? 'GB' : iso])
+      const directions = neighbours.flatMap(iso => [[this.countryIso, iso], [iso, this.countryIso]])
+      const responses = await Promise.all(directions.map(async ([from, to]) => {
+        const params = new URLSearchParams({
+          from: from === 'UK' ? 'GB' : from,
+          to: to === 'UK' ? 'GB' : to,
+          start,
+          end,
+          resolution,
+        })
+        const response = await fetch(`${this.apiBaseUrl}/api/flows/range/?${params}`)
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const json = await response.json()
+        return Array.isArray(json) ? json : (json.items || json.data || [])
+      }))
+      return responses.flat()
+    },
     async fetchFlows() {
       const requestId = ++this.requestId
       this.loading = true
       this.error = null
       this.items = []
+      this.latestSnapshotFallback = false
       try {
         if (!this.latest && this.rangeStart && this.rangeEnd) {
-          const neighbours = (COUNTRY_NEIGHBOURS[this.countryIso] || []).filter(iso => FLOW_EIC_BY_ISO[iso === 'UK' ? 'GB' : iso])
-          const directions = neighbours.flatMap(iso => [[this.countryIso, iso], [iso, this.countryIso]])
-          const responses = await Promise.all(directions.map(async ([from, to]) => {
-            const params = new URLSearchParams({
-              from: from === 'UK' ? 'GB' : from,
-              to: to === 'UK' ? 'GB' : to,
-              start: this.rangeStart,
-              end: this.rangeEnd,
-              resolution: this.timeRange === 'hours' ? 'h' : 'd',
-            })
-            const response = await fetch(`${this.apiBaseUrl}/api/flows/range/?${params}`)
-            if (!response.ok) throw new Error(`HTTP ${response.status}`)
-            const json = await response.json()
-            return Array.isArray(json) ? json : (json.items || json.data || [])
-          }))
-          if (requestId === this.requestId) this.items = responses.flat()
+          const items = await this.fetchRangeFlows(this.rangeStart, this.rangeEnd, this.timeRange === 'hours' ? 'h' : 'd')
+          if (requestId === this.requestId) this.items = items
           return
         }
         const params = new URLSearchParams({ country: this.countryIso === 'UK' ? 'GB' : this.countryIso, neighbors: '1' })
@@ -383,7 +359,26 @@ export default {
           : Array.isArray(json.data)
             ? json.data
             : []
-        if (requestId === this.requestId) this.items = rawItems
+        if (requestId !== this.requestId) return
+        this.items = rawItems
+        const center = this.countryIso === 'UK' ? 'GB' : this.countryIso
+        const directions = new Set(rawItems.map(row => `${row.country_from || FLOW_ISO_BY_EIC[row.out_domain_eic]}:${row.country_to || FLOW_ISO_BY_EIC[row.in_domain_eic]}`))
+        const neighbours = (COUNTRY_NEIGHBOURS[this.countryIso] || []).filter(iso => FLOW_EIC_BY_ISO[iso])
+        const incomplete = neighbours.some(iso => !directions.has(`${center}:${iso}`) || !directions.has(`${iso}:${center}`))
+        if (incomplete) {
+          const end = new Date()
+          const start = new Date(end.getTime() - 24 * 3600000)
+          try {
+            const history = await this.fetchRangeFlows(start.toISOString(), end.toISOString(), 'h')
+            if (requestId === this.requestId && history.length) {
+              // History includes the latest rows; prefer it to avoid counting duplicates.
+              this.items = history
+              this.latestSnapshotFallback = true
+            }
+          } catch {
+            // Keep the latest endpoint's data available if history cannot be loaded.
+          }
+        }
       } catch (e) {
         if (requestId === this.requestId) this.error = e.message || 'Failed to load flows'
       } finally {
