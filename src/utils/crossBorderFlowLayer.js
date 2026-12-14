@@ -48,7 +48,12 @@ export const CrossBorderFlowLayer = L.Layer.extend({
   onAdd(map) {
     // leaflet-zoom-animated: Leaflet's CSS transitions the transform during zoom animations
     this._root = L.DomUtil.create('div', 'xb-flows leaflet-zoom-animated', this.getPane())
-    this._chart = echarts.init(this._root, null, { renderer: 'canvas' })
+    // The canvas is 1.7x the viewport and the trail layer adds two more of that size;
+    // at iPhone's 3x pixel ratio that can exceed Safari's canvas memory budget
+    this._chart = echarts.init(this._root, null, {
+      renderer: 'canvas',
+      devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+    })
     this._entered = false
     this._particlesHidden = false
     map.on('zoom', this._onZoom, this)
@@ -239,6 +244,10 @@ export const CrossBorderFlowLayer = L.Layer.extend({
           type: 'lines',
           coordinateSystem: 'cartesian2d',
           silent: true,
+          // Own canvas layer: the particle trails switch on motion blur for their whole
+          // zlevel, which would otherwise smear the arrows too (iOS Safari never fades
+          // the leftover alpha, so arrows and their shadows end up thick and blotchy)
+          zlevel: 1,
           z: 3,
           data: this._particlesHidden ? [] : particles,
           lineStyle: { width: 0, opacity: 0 },

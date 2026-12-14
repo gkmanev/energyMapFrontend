@@ -439,6 +439,30 @@
                 <span>0</span><span>7</span><span>12</span><span>18</span><span>25+</span>
               </div>
             </div>
+            <div
+              v-if="heatmapType === 'capacity' && (ntcYears.length || ntcError)"
+              :class="['ntc-control', { 'ntc-control--below-legend': showIrradianceLayer }]"
+            >
+              <div class="ntc-control__title">Interconnection capacity</div>
+              <div v-if="ntcError" class="ntc-control__error">{{ ntcError }}</div>
+              <div v-else class="ntc-control__years" role="group" aria-label="Interconnection capacity year">
+                <button
+                  v-for="year in ntcYears"
+                  :key="year"
+                  type="button"
+                  :class="['ntc-control__year', { active: ntcYear === year }]"
+                  :aria-pressed="ntcYear === year"
+                  @click="ntcYear = year"
+                >{{ year }}</button>
+              </div>
+              <div v-if="!ntcError && ntcWidthKey.length" class="ntc-control__key" aria-label="Arrow width key">
+                <div v-for="item in ntcWidthKey" :key="item.gw" class="ntc-control__key-item">
+                  <span class="ntc-control__key-bar" :style="{ height: `${item.px}px` }"></span>
+                  <span>{{ item.gw }} GW</span>
+                </div>
+              </div>
+              <div v-if="!ntcError" class="ntc-control__hint">Line width ∝ capacity each way · key at default zoom</div>
+            </div>
           </div>
         </div>
 
@@ -858,6 +882,8 @@ import { buildApiUrl } from '@/config/api'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { FLOW_EIC_BY_ISO, FLOW_ISO_BY_EIC } from '@/utils/flowDomains'
+import { parseNtcCsv, ntcYears as listNtcYears, buildCountryShapes, placeBorderArrows } from '@/utils/interconnectorCapacity'
+import { InterconnectorLayer, shaftWidth, zoomScale as ntcArrowScale } from '@/utils/interconnectorLayer'
 import { flowBucket, averageFlowSeries } from '@/utils/flowTimeline'
 import {
   HOUR_MS,
@@ -1054,6 +1080,20 @@ export default {
         prefetchKey: null,
         limiter: createLimiter(4),
         prefetchLimiter: createLimiter(2),
+      }),
+      // Interconnector capacity (NTC) arrows on the capacity map
+      ntcYears: [],
+      ntcYear: null,
+      ntcError: null,
+      ntcMaxMw: 0,
+      // Non-reactive: parsed rows, country shapes, cached border anchors, Leaflet layer
+      ntcRuntime: markRaw({
+        rows: null,
+        loading: null,
+        shapes: null,
+        shapesSource: null,
+        anchors: new Map(),
+        layer: null,
       }),
       // Modal drag and resize state
       modalPosition: { x: 0, y: 0 },
@@ -1436,6 +1476,15 @@ export default {
       return `Total: ${(total/1000).toFixed(1)} GW`
     },
 
+    // Sample arrow widths for the NTC key, drawn at the same scale as the arrows at zoom 4
+    ntcWidthKey() {
+      if (!this.ntcMaxMw) return []
+      const scale = ntcArrowScale(4)
+      return [1, 3, 6]
+        .filter(gw => gw * 1000 <= this.ntcMaxMw)
+        .map(gw => ({ gw, px: Math.round(shaftWidth(gw * 1000, this.ntcMaxMw, scale) * 10) / 10 }))
+    },
+
     totalCapacityDisplay() {
       const capacities = Object.values(this.countryCapacityByISO2).filter(c => Number.isFinite(c))
       if (!capacities.length) return 'No capacity data'
@@ -1637,6 +1686,7 @@ export default {
         }
         this.updateColorScheme()
         this.queueGenerationFlowUpdate()
+        void this.updateInterconnectorLayer()
         this.$nextTick(() => {
           this.updateMapBadges()
           // Each view has its own timeline, so the space above the map changes
@@ -1651,6 +1701,14 @@ export default {
     // so refresh capacity modals explicitly to pick up the new aggregation and labels.
     selectedTimeRange() {
       this.$nextTick(() => { void this.updateCapacityModalGenerationValues() })
+    },
+
+    ntcYear() {
+      void this.updateInterconnectorLayer()
+    },
+
+    countriesGeoJson() {
+      void this.updateInterconnectorLayer()
     },
 
     currentTimestamp() {
@@ -4025,6 +4083,75 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       clearTimeout(runtime.timer)
       this.generationFlowRequestId++
       runtime.current = null
+      if (runtime.layer) {
+        runtime.layer.remove()
+        runtime.layer = null
+      }
+    },
+
+    // ---- Interconnector capacity (NTC) arrows on the capacity map --------------------
+
+    loadNtcRows() {
+      const runtime = this.ntcRuntime
+      runtime.loading ||= axios.get('/data/REF_NTC.csv', { responseType: 'text' })
+        .then(({ data }) => {
+          runtime.rows = parseNtcCsv(data)
+          this.ntcYears = listNtcYears(runtime.rows)
+          // Start from the newest year that is not in the future
+          const thisYear = new Date().getFullYear()
+          const past = this.ntcYears.filter(year => year <= thisYear)
+          this.ntcYear ??= past.length ? past[past.length - 1] : this.ntcYears[0] ?? null
+          return runtime.rows
+        })
+        .catch(error => {
+          runtime.loading = null
+          this.ntcError = 'Interconnection capacities could not be loaded'
+          console.error('Failed to load REF_NTC.csv:', error)
+          return null
+        })
+      return runtime.loading
+    },
+
+    async updateInterconnectorLayer() {
+      const runtime = this.ntcRuntime
+      if (!this.map || this.heatmapType !== 'capacity') {
+        this.clearInterconnectorLayer()
+        return
+      }
+      const rows = runtime.rows || await this.loadNtcRows()
+      if (!rows || !this.map || this.heatmapType !== 'capacity' || !this.countriesGeoJson || this.ntcYear == null) return
+
+      if (runtime.shapesSource !== this.countriesGeoJson) {
+        runtime.shapes = buildCountryShapes(this.countriesGeoJson, feature => this.getCountryISO2(feature))
+        runtime.shapesSource = this.countriesGeoJson
+        runtime.anchors = new Map()
+      }
+
+      const year = this.ntcYear
+      const borders = placeBorderArrows(rows.filter(row => row.year === year), runtime.shapes, runtime.anchors)
+      // Same scale for every year, so growth between years shows as thicker arrows
+      const maxMw = Math.max(1, ...rows.flatMap(row => [row.forward, row.backward]))
+      this.ntcMaxMw = maxMw
+
+      if (!this.map.getPane('interconnectorPane')) {
+        // Above the heatmap, just below the value badges (markerPane is 600)
+        this.map.createPane('interconnectorPane').style.zIndex = 595
+      }
+      if (!runtime.layer) {
+        runtime.layer = new InterconnectorLayer({
+          pane: 'interconnectorPane',
+          nameOf: iso => {
+            const feature = this.layerByISO2[iso]?.feature
+            return feature ? this.getCountryName(feature) : iso
+          },
+        })
+        runtime.layer.addTo(this.map)
+      }
+      runtime.layer.setData({ borders, maxMw, year })
+    },
+
+    clearInterconnectorLayer() {
+      const runtime = this.ntcRuntime
       if (runtime.layer) {
         runtime.layer.remove()
         runtime.layer = null
@@ -6998,6 +7125,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
       this.map.on('moveend zoomend', this.onWindMapViewportChange)
       void this.redrawFlowsWhenReady()
       this.queueGenerationFlowUpdate()
+      void this.updateInterconnectorLayer()
       this.queueMapLayoutRefresh()
 
       if (this.showIrradianceLayer) {
@@ -8343,6 +8471,7 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
     }
     this.clearFlowsOverlay()
     this.clearGenerationFlows()
+    this.clearInterconnectorLayer()
     if (this.map) {
       this.map.off('zoomend moveend', this.handleMapViewportChange)
       this.map.off('moveend zoomend', this.onWindMapViewportChange)
@@ -11145,6 +11274,215 @@ buildPowerFlowForCountry(iso2, ts = Number(this.currentTimestamp)) {
 
 :deep(.wind-particle-canvas) {
   border-radius: 18px;
+}
+
+/* ---- Interconnector capacity (NTC) arrows on the capacity map ---- */
+/* Only the arrow itself takes the pointer, so the icon's square box never blocks clicks
+   on the countries or on a neighbouring arrow */
+:deep(.leaflet-marker-icon.ntc-arrow) {
+  pointer-events: none !important;
+  background: none;
+  border: none;
+}
+
+:deep(.ntc-arrow svg) {
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  transition: transform 0.18s ease, filter 0.18s ease;
+  filter: drop-shadow(0 1px 1.5px rgba(2, 6, 23, 0.7)) drop-shadow(0 0 3px rgba(34, 211, 238, 0.35));
+}
+
+/* The icon box ignores the pointer, but :hover still reaches it through the hit area */
+:deep(.ntc-arrow:hover svg) {
+  transform: scale(1.18);
+  filter: drop-shadow(0 1px 2px rgba(2, 6, 23, 0.75)) drop-shadow(0 0 6px rgba(34, 211, 238, 0.75));
+}
+
+:deep(.ntc-arrow:hover) {
+  z-index: 1000 !important;
+}
+
+:deep(.ntc-arrow .ntc-arrow__hit) {
+  fill: transparent;
+  pointer-events: all;
+  cursor: help;
+}
+
+:deep(.ntc-arrow__hub) {
+  fill: #0b1224;
+  stroke: #a5f3fc;
+}
+
+/* Light dashes running from the hub out to each tip */
+:deep(.ntc-arrow__flow) {
+  stroke: rgba(255, 255, 255, 0.95);
+  stroke-linecap: round;
+  stroke-dasharray: 0.1 4.5;
+  animation: ntc-flow 1.1s linear infinite;
+}
+
+@keyframes ntc-flow {
+  to { stroke-dashoffset: -4.6; }
+}
+
+:deep(.ntc-arrow__tag rect) {
+  fill: rgba(8, 15, 35, 0.88);
+  stroke: rgba(103, 232, 249, 0.55);
+  stroke-width: 0.8px;
+}
+
+:deep(.ntc-arrow__tag text) {
+  fill: #ecfeff;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+/* Arrows pop in when they first appear or the year changes */
+:deep(.ntc-arrow--enter svg) {
+  /* backwards, not both: a held end state would block the hover zoom */
+  animation: ntc-enter 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
+
+@keyframes ntc-enter {
+  from { opacity: 0; transform: scale(0.3); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :deep(.ntc-arrow__flow),
+  :deep(.ntc-arrow--enter svg) {
+    animation: none;
+  }
+
+  :deep(.ntc-arrow svg) {
+    transition: none;
+  }
+}
+
+:deep(.leaflet-tooltip.ntc-tooltip) {
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 8px;
+  background: rgba(10, 14, 28, 0.94);
+  color: #e2e8f0;
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.4);
+}
+
+:deep(.leaflet-tooltip.ntc-tooltip::before) {
+  border-top-color: rgba(10, 14, 28, 0.94);
+}
+
+:deep(.ntc-tooltip__title) {
+  margin-bottom: 3px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+:deep(.ntc-tooltip__note) {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.ntc-control {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 1260;
+  max-width: calc(100% - 28px);
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(10, 14, 28, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 12px 24px rgba(2, 6, 23, 0.34);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #e2e8f0;
+}
+
+/* The irradiance legend uses the same corner */
+.ntc-control--below-legend {
+  top: 96px;
+}
+
+.ntc-control__title {
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.ntc-control__years {
+  display: flex;
+  gap: 4px;
+}
+
+.ntc-control__year {
+  flex: 1;
+  min-width: 44px;
+  padding: 4px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.ntc-control__year:hover {
+  border-color: rgba(226, 232, 240, 0.6);
+  color: #ffffff;
+}
+
+.ntc-control__year.active {
+  background: #f8fafc;
+  border-color: #f8fafc;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.ntc-control__key {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 10px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ntc-control__key-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ntc-control__key-bar {
+  display: inline-block;
+  width: 22px;
+  min-height: 1px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #e0f2fe, #22d3ee);
+  box-shadow: 0 0 0 0.8px rgba(8, 15, 35, 0.85);
+}
+
+.ntc-control__hint,
+.ntc-control__error {
+  margin-top: 6px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.ntc-control__error {
+  color: #fca5a5;
 }
 
 .wind-legend {
